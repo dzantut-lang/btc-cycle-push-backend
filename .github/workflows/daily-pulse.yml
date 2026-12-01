@@ -33,11 +33,19 @@ jobs:
           set -euo pipefail
           test -n "${BTC_CYCLE_ADMIN_SECRET}" || { echo "Missing BTC_CYCLE_ADMIN_SECRET repository secret"; exit 1; }
           DAY="$(TZ=America/Sao_Paulo date +%F)"
-          curl --silent --show-error --fail-with-body \
+          RESPONSE="$(curl --silent --show-error --fail-with-body \
             -X POST "https://btc-cycle-push-backend.onrender.com/api/admin/notify" \
             -H "Authorization: Bearer ${BTC_CYCLE_ADMIN_SECRET}" \
             -H "Content-Type: application/json" \
-            --data '{"title":"Bom dia! ☀️ | BTC Cycle Intelligence","body":"Já conferiu o Bitcoin hoje? Abra o BTC Cycle Intelligence e veja o que o Bitcoin Pulse, o Cycle Vector e os indicadores estão mostrando.","tag":"daily-pulse-morning-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}'
+            --data '{"title":"Bom dia! ☀️ | BTC Cycle Intelligence","body":"Já conferiu o Bitcoin hoje? Abra o BTC Cycle Intelligence e veja o que o Bitcoin Pulse, o Cycle Vector e os indicadores estão mostrando.","tag":"daily-pulse-morning-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}')"
+          echo "${RESPONSE}" | jq .
+          SENT="$(echo "${RESPONSE}" | jq -r '.sent // 0')"
+          FAILED="$(echo "${RESPONSE}" | jq -r '.failed // 0')"
+          SKIPPED="$(echo "${RESPONSE}" | jq -r '.skipped // empty')"
+          if [ "${SENT}" -lt 1 ] || [ "${FAILED}" -gt 0 ] || [ -n "${SKIPPED}" ]; then
+            echo "Daily Pulse não foi entregue: sent=${SENT}, failed=${FAILED}, skipped=${SKIPPED:-none}"
+            exit 1
+          fi
 
       - name: Send afternoon Daily Pulse
         if: >-
@@ -49,8 +57,16 @@ jobs:
           set -euo pipefail
           test -n "${BTC_CYCLE_ADMIN_SECRET}" || { echo "Missing BTC_CYCLE_ADMIN_SECRET repository secret"; exit 1; }
           DAY="$(TZ=America/Sao_Paulo date +%F)"
-          curl --silent --show-error --fail-with-body \
+          RESPONSE="$(curl --silent --show-error --fail-with-body \
             -X POST "https://btc-cycle-push-backend.onrender.com/api/admin/notify" \
             -H "Authorization: Bearer ${BTC_CYCLE_ADMIN_SECRET}" \
             -H "Content-Type: application/json" \
-            --data '{"title":"Boa tarde! 🌇 | BTC Cycle Intelligence","body":"Antes de encerrar o dia, confira o Bitcoin Pulse, o Cycle Vector e os principais indicadores. Veja como o cenário do Bitcoin evoluiu no BTC Cycle Intelligence.","tag":"daily-pulse-afternoon-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}'
+            --data '{"title":"Boa tarde! 🌇 | BTC Cycle Intelligence","body":"Antes de encerrar o dia, confira o Bitcoin Pulse, o Cycle Vector e os principais indicadores. Veja como o cenário do Bitcoin evoluiu no BTC Cycle Intelligence.","tag":"daily-pulse-afternoon-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}')"
+          echo "${RESPONSE}" | jq .
+          SENT="$(echo "${RESPONSE}" | jq -r '.sent // 0')"
+          FAILED="$(echo "${RESPONSE}" | jq -r '.failed // 0')"
+          SKIPPED="$(echo "${RESPONSE}" | jq -r '.skipped // empty')"
+          if [ "${SENT}" -lt 1 ] || [ "${FAILED}" -gt 0 ] || [ -n "${SKIPPED}" ]; then
+            echo "Daily Pulse não foi entregue: sent=${SENT}, failed=${FAILED}, skipped=${SKIPPED:-none}"
+            exit 1
+          fi
