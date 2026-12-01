@@ -1,0 +1,56 @@
+name: BTC Cycle Intelligence - Daily Pulse
+
+on:
+  schedule:
+    - cron: "30 8 * * *"
+      timezone: "America/Sao_Paulo"
+    - cron: "30 17 * * *"
+      timezone: "America/Sao_Paulo"
+  workflow_dispatch:
+    inputs:
+      period:
+        description: "Qual Daily Pulse deseja testar?"
+        required: true
+        type: choice
+        options:
+          - morning
+          - afternoon
+
+permissions:
+  contents: read
+
+jobs:
+  daily-pulse:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send morning Daily Pulse
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule == '30 8 * * *') ||
+          (github.event_name == 'workflow_dispatch' && inputs.period == 'morning')
+        env:
+          BTC_CYCLE_ADMIN_SECRET: ${{ secrets.BTC_CYCLE_ADMIN_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "${BTC_CYCLE_ADMIN_SECRET}" || { echo "Missing BTC_CYCLE_ADMIN_SECRET repository secret"; exit 1; }
+          DAY="$(TZ=America/Sao_Paulo date +%F)"
+          curl --silent --show-error --fail-with-body \
+            -X POST "https://btc-cycle-push-backend.onrender.com/api/admin/notify" \
+            -H "Authorization: Bearer ${BTC_CYCLE_ADMIN_SECRET}" \
+            -H "Content-Type: application/json" \
+            --data '{"title":"Bom dia! ☀️ | BTC Cycle Intelligence","body":"Já conferiu o Bitcoin hoje? Abra o BTC Cycle Intelligence e veja o que o Bitcoin Pulse, o Cycle Vector e os indicadores estão mostrando.","tag":"daily-pulse-morning-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}'
+
+      - name: Send afternoon Daily Pulse
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule == '30 17 * * *') ||
+          (github.event_name == 'workflow_dispatch' && inputs.period == 'afternoon')
+        env:
+          BTC_CYCLE_ADMIN_SECRET: ${{ secrets.BTC_CYCLE_ADMIN_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "${BTC_CYCLE_ADMIN_SECRET}" || { echo "Missing BTC_CYCLE_ADMIN_SECRET repository secret"; exit 1; }
+          DAY="$(TZ=America/Sao_Paulo date +%F)"
+          curl --silent --show-error --fail-with-body \
+            -X POST "https://btc-cycle-push-backend.onrender.com/api/admin/notify" \
+            -H "Authorization: Bearer ${BTC_CYCLE_ADMIN_SECRET}" \
+            -H "Content-Type: application/json" \
+            --data '{"title":"Boa tarde! 🌇 | BTC Cycle Intelligence","body":"Antes de encerrar o dia, confira o Bitcoin Pulse, o Cycle Vector e os principais indicadores. Veja como o cenário do Bitcoin evoluiu no BTC Cycle Intelligence.","tag":"daily-pulse-afternoon-'"${DAY}"'","url":"https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/","eventType":"daily-pulse"}'
