@@ -22,15 +22,15 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
 function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2)); persistFile(file).catch(() => {}); }
 function subscriptions() { return readJson(SUBS_FILE, []); }
-function saveSubscriptions(value) { writeJson(SUBS_FILE, value); }
+async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); return await persistFile(SUBS_FILE); }
 const publicKey = process.env.VAPID_PUBLIC_KEY || '';
 const privateKey = process.env.VAPID_PRIVATE_KEY || '';
 const subject = process.env.VAPID_SUBJECT || '';
 const subjectConfigured = (subject.startsWith('mailto:') && subject.includes('@') && subject.includes('.') && !subject.toLowerCase().includes('example.com') && !subject.toLowerCase().includes('example.org') && !subject.toLowerCase().includes('example.net')) || (subject.startsWith('https://') && !subject.includes(' '));
 // Do not report push as ready unless the credentials, contact subject, and durable storage are all configured.
-const persistentStorageConfigured = isConfigured();
-const pushReady = Boolean(publicKey && privateKey && !publicKey.startsWith('REPLACE_') && !privateKey.startsWith('REPLACE_') && subjectConfigured && persistentStorageConfigured);
-if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
+let persistentStorageConfigured = isConfigured();
+let pushReady = false;
+const vapidCredentialsValid = Boolean(publicKey && privateKey && !publicKey.startsWith('REPLACE_') && !privateKey.startsWith('REPLACE_') && subjectConfigured);
 const adminSecret = process.env.ADMIN_SECRET || '';
 let signalObserver;
 const observerRate = new Map();
@@ -446,7 +446,7 @@ app.get('/api/ai/observer/audit/:symbol', (req,res) => {
   catch (error) { res.status(400).json({ error: 'invalid_symbol', message: error.message }); }
 });
 app.get('/api/push/public-key', (_req,res) => { if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
-app.post('/api/push/subscribe', (req,res) => {
+app.post('/api/push/subscribe', async (req,res) => {
   // Never claim a device is registered when the server cannot actually deliver Web Push.
   if (!pushReady) return res.status(503).json({ error: 'push_not_ready', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' });
   const sub = req.body && req.body.subscription;
@@ -454,13 +454,14 @@ app.post('/api/push/subscribe', (req,res) => {
   const all = subscriptions();
   const next = all.filter(x => x.endpoint !== sub.endpoint);
   next.push({ endpoint: sub.endpoint, expirationTime: sub.expirationTime || null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
-  saveSubscriptions(next);
-  res.status(201).json({ ok: true, subscribers: next.length, pushReady: true, storage: 'local-filesystem; persistence depends on Render disk configuration' });
+  const persisted = await saveSubscriptions(next);
+  if (!persisted) return res.status(503).json({ error: 'persistent_storage_write_failed', message: 'A inscrição foi gravada localmente, mas o armazenamento externo não confirmou a persistência.' });
+  res.status(201).json({ ok: true, subscribers: next.length, pushReady: true, storage: 'Upstash Redis persistent storage' });
 });
-app.post('/api/push/unsubscribe', (req,res) => {
+app.post('/api/push/unsubscribe', async (req,res) => {
   const endpoint = req.body && req.body.endpoint;
   if (!endpoint) return res.status(400).json({ error: 'endpoint_required' });
-  const next = subscriptions().filter(x => x.endpoint !== endpoint); saveSubscriptions(next); res.json({ ok: true, subscribers: next.length });
+  const next = subscriptions().filter(x => x.endpoint !== endpoint); const persisted = await saveSubscriptions(next); if (!persisted) return res.status(503).json({ error: 'persistent_storage_write_failed' }); res.json({ ok: true, subscribers: next.length });
 });
 app.post('/api/admin/notify', requireAdmin, async (req,res) => {
   const { title, body, tag, url, eventType } = req.body || {};
@@ -638,6 +639,9 @@ let monitorBusy = false;
 async function safeMonitor() { if (monitorBusy) return; monitorBusy = true; try { await monitorOnce(); } catch (e) { console.error('Market monitor failed:', e.message); } finally { monitorBusy = false; } }
 async function startServer() {
   const restore = await restoreFiles(DATA_DIR);
+  persistentStorageConfigured = Boolean(restore.configured && restore.healthy);
+  pushReady = Boolean(vapidCredentialsValid && persistentStorageConfigured);
+  if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
   console.log('Durable storage restore:', JSON.stringify(restore));
   signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
   traderRadar = new TraderRadar({ dataDir: DATA_DIR, sendPush, wallets: (process.env.TRADER_RADAR_WALLETS || '').split(',').map(s => s.trim()).filter(Boolean), WebSocketImpl: require('ws'), logger: console });
