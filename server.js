@@ -445,6 +445,25 @@ app.get('/api/ai/observer/audit/:symbol', (req,res) => {
   try { res.json(signalObserver.audit(req.params.symbol)); }
   catch (error) { res.status(400).json({ error: 'invalid_symbol', message: error.message }); }
 });
+
+const pulseAllowedOrigins = (process.env.PULSE_INGEST_ORIGINS || 'https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com,https://bitcoinci.com.br,https://www.bitcoinci.com.br')
+  .split(',').map(value => value.trim()).filter(Boolean);
+const { PulseTransitionTracker } = require('./pulse-transitions');
+let pulseTransitionTracker;
+const pulseRequestRate = new Map();
+function pulseOriginGuard(req, res, next) {
+  const origin = req.get('origin') || '';
+  if (!pulseAllowedOrigins.includes(origin)) return res.status(403).json({ error: 'origin_not_allowed' });
+  const key = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const previous = pulseRequestRate.get(key) || { start: now, count: 0 };
+  if (now - previous.start > 60000) { previous.start = now; previous.count = 0; }
+  previous.count++;
+  pulseRequestRate.set(key, previous);
+  if (previous.count > 30) return res.status(429).json({ error: 'rate_limited' });
+  next();
+}
+
 app.get('/api/push/public-key', (_req,res) => { if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
 app.post('/api/push/subscribe', async (req,res) => {
   // Never claim a device is registered when the server cannot actually deliver Web Push.
@@ -458,6 +477,24 @@ app.post('/api/push/subscribe', async (req,res) => {
   if (!persisted) return res.status(503).json({ error: 'persistent_storage_write_failed', message: 'A inscrição foi gravada localmente, mas o armazenamento externo não confirmou a persistência.' });
   res.status(201).json({ ok: true, subscribers: next.length, pushReady: true, storage: 'Upstash Redis persistent storage' });
 });
+
+app.post('/api/push/pulse-state', pulseOriginGuard, async (req, res) => {
+  try {
+    const result = await pulseTransitionTracker.submit({
+      state: req.body && req.body.state,
+      origin: req.get('origin') || '',
+      clientEventId: req.body && req.body.eventId
+    });
+    const status = result.status || 200;
+    const { status: _status, ...payload } = result;
+    res.status(status).json(payload);
+  } catch (error) {
+    console.error('BTC Pulse transition processing failed:', error.message);
+    res.status(500).json({ ok: false, error: 'pulse_transition_failed' });
+  }
+});
+app.get('/api/push/pulse-status', pulseOriginGuard, (_req, res) => res.json(pulseTransitionTracker.status()));
+
 app.post('/api/push/unsubscribe', async (req,res) => {
   const endpoint = req.body && req.body.endpoint;
   if (!endpoint) return res.status(400).json({ error: 'endpoint_required' });
@@ -644,6 +681,7 @@ async function startServer() {
   if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
   console.log('Durable storage restore:', JSON.stringify(restore));
   signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
+  pulseTransitionTracker = new PulseTransitionTracker({ dataDir: DATA_DIR, sendPush, allowedOrigins: pulseAllowedOrigins });
   traderRadar = new TraderRadar({ dataDir: DATA_DIR, sendPush, wallets: (process.env.TRADER_RADAR_WALLETS || '').split(',').map(s => s.trim()).filter(Boolean), WebSocketImpl: require('ws'), logger: console });
   app.listen(Number(process.env.PORT || 8080), () => {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
