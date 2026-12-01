@@ -17,6 +17,7 @@ const FILES = [
 let lastWriteAt = null;
 let lastWriteError = null;
 let restoredFiles = 0;
+let seededFiles = 0;
 
 function config() {
   const url = String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
@@ -30,6 +31,7 @@ function status() {
     configured: config().configured,
     persistenceEnabled: true,
     restoredFiles,
+    seededFiles,
     lastWriteAt,
     lastWriteError
   };
@@ -71,22 +73,32 @@ async function persistFile(filePath) {
 async function restoreFiles(dataDir) {
   if (!config().configured) return { configured: false, restoredFiles: 0 };
   fs.mkdirSync(dataDir, { recursive: true });
+  let healthy = true;
   for (const name of FILES) {
+    const target = path.join(dataDir, name);
     try {
       const value = await command(['GET', PREFIX + name]);
-      if (typeof value !== 'string' || !value) continue;
-      // Validate JSON before replacing a local snapshot.
-      JSON.parse(value);
-      const target = path.join(dataDir, name);
-      const temp = target + '.restore.tmp';
-      await fs.promises.writeFile(temp, value, 'utf8');
-      await fs.promises.rename(temp, target);
-      restoredFiles++;
+      if (typeof value === 'string' && value) {
+        // Validate JSON before replacing a local snapshot.
+        JSON.parse(value);
+        const temp = target + '.restore.tmp';
+        await fs.promises.writeFile(temp, value, 'utf8');
+        await fs.promises.rename(temp, target);
+        restoredFiles++;
+      } else if (fs.existsSync(target)) {
+        // First connection: migrate the existing Render snapshot to Upstash.
+        const local = await fs.promises.readFile(target, 'utf8');
+        JSON.parse(local);
+        await command(['SET', PREFIX + name, local]);
+        seededFiles++;
+        lastWriteAt = new Date().toISOString();
+      }
     } catch (error) {
+      healthy = false;
       lastWriteError = String(error && error.message || error);
     }
   }
-  return { configured: true, restoredFiles };
+  return { configured: true, healthy, restoredFiles, seededFiles, error: lastWriteError };
 }
 
 module.exports = { persistFile, restoreFiles, status, isConfigured: () => config().configured };
