@@ -8,6 +8,7 @@ const path = require('path');
 const { TraderRadar } = require('./trader-radar');
 const { SignalObserver } = require('./signal-observer');
 const { getAnalysis: getEtfFlowAnalysis } = require('./etf-flow');
+const { persistFile, restoreFiles, status: persistentStorageStatus, isConfigured } = require('./durable-storage');
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -19,19 +20,19 @@ const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 const STATE_FILE = path.join(DATA_DIR, 'last-signal.json');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2)); }
+function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2)); persistFile(file).catch(() => {}); }
 function subscriptions() { return readJson(SUBS_FILE, []); }
-function saveSubscriptions(value) { writeJson(SUBS_FILE, value); }
+async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); return await persistFile(SUBS_FILE); }
 const publicKey = process.env.VAPID_PUBLIC_KEY || '';
 const privateKey = process.env.VAPID_PRIVATE_KEY || '';
 const subject = process.env.VAPID_SUBJECT || '';
 const subjectConfigured = (subject.startsWith('mailto:') && subject.includes('@') && subject.includes('.') && !subject.toLowerCase().includes('example.com') && !subject.toLowerCase().includes('example.org') && !subject.toLowerCase().includes('example.net')) || (subject.startsWith('https://') && !subject.includes(' '));
 // Do not report push as ready unless the credentials, contact subject, and durable storage are all configured.
-const persistentStorageConfigured = process.env.DATA_PERSISTENT === 'true';
-const pushReady = Boolean(publicKey && privateKey && !publicKey.startsWith('REPLACE_') && !privateKey.startsWith('REPLACE_') && subjectConfigured && persistentStorageConfigured);
-if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
+let persistentStorageConfigured = isConfigured();
+let pushReady = false;
+const vapidCredentialsValid = Boolean(publicKey && privateKey && !publicKey.startsWith('REPLACE_') && !privateKey.startsWith('REPLACE_') && subjectConfigured);
 const adminSecret = process.env.ADMIN_SECRET || '';
-const signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
+let signalObserver;
 const observerRate = new Map();
 function observerRateLimit(req, res, next) {
   const key = req.ip || req.socket.remoteAddress || 'unknown';
@@ -43,7 +44,7 @@ function observerRateLimit(req, res, next) {
   if (previous.count > 30) return res.status(429).json({ error: 'rate_limited' });
   next();
 }
-const traderRadar = new TraderRadar({ dataDir: DATA_DIR, sendPush, wallets: (process.env.TRADER_RADAR_WALLETS || '').split(',').map(s => s.trim()).filter(Boolean), WebSocketImpl: require('ws'), logger: console });
+let traderRadar;
 
 function requireAdmin(req, res, next) {
   if (!adminSecret || req.get('authorization') !== `Bearer ${adminSecret}`) return res.status(401).json({ error: 'unauthorized' });
@@ -429,7 +430,7 @@ app.get('/health', (_req,res) => {
   if (!publicKey || !privateKey || publicKey.startsWith('REPLACE_') || privateKey.startsWith('REPLACE_')) pushRequirementsMissing.push('VAPID_KEYS');
   if (!subjectConfigured) pushRequirementsMissing.push('VAPID_SUBJECT');
   if (!persistentStorageConfigured) pushRequirementsMissing.push('PERSISTENT_STORAGE');
-  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
+  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: persistentStorageStatus(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
 });
 app.post('/api/ai/observer/snapshot', observerRateLimit, (req,res) => {
   const origin = req.get('origin') || '';
@@ -445,7 +446,7 @@ app.get('/api/ai/observer/audit/:symbol', (req,res) => {
   catch (error) { res.status(400).json({ error: 'invalid_symbol', message: error.message }); }
 });
 app.get('/api/push/public-key', (_req,res) => { if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
-app.post('/api/push/subscribe', (req,res) => {
+app.post('/api/push/subscribe', async (req,res) => {
   // Never claim a device is registered when the server cannot actually deliver Web Push.
   if (!pushReady) return res.status(503).json({ error: 'push_not_ready', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' });
   const sub = req.body && req.body.subscription;
@@ -453,13 +454,14 @@ app.post('/api/push/subscribe', (req,res) => {
   const all = subscriptions();
   const next = all.filter(x => x.endpoint !== sub.endpoint);
   next.push({ endpoint: sub.endpoint, expirationTime: sub.expirationTime || null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
-  saveSubscriptions(next);
-  res.status(201).json({ ok: true, subscribers: next.length, pushReady: true, storage: 'local-filesystem; persistence depends on Render disk configuration' });
+  const persisted = await saveSubscriptions(next);
+  if (!persisted) return res.status(503).json({ error: 'persistent_storage_write_failed', message: 'A inscrição foi gravada localmente, mas o armazenamento externo não confirmou a persistência.' });
+  res.status(201).json({ ok: true, subscribers: next.length, pushReady: true, storage: 'Upstash Redis persistent storage' });
 });
-app.post('/api/push/unsubscribe', (req,res) => {
+app.post('/api/push/unsubscribe', async (req,res) => {
   const endpoint = req.body && req.body.endpoint;
   if (!endpoint) return res.status(400).json({ error: 'endpoint_required' });
-  const next = subscriptions().filter(x => x.endpoint !== endpoint); saveSubscriptions(next); res.json({ ok: true, subscribers: next.length });
+  const next = subscriptions().filter(x => x.endpoint !== endpoint); const persisted = await saveSubscriptions(next); if (!persisted) return res.status(503).json({ error: 'persistent_storage_write_failed' }); res.json({ ok: true, subscribers: next.length });
 });
 app.post('/api/admin/notify', requireAdmin, async (req,res) => {
   const { title, body, tag, url, eventType } = req.body || {};
@@ -635,4 +637,19 @@ app.post('/api/admin/trader-radar/discover', requireAdmin, async (_req,res) => {
 const intervalMs = Math.max(5, Number(process.env.POLL_MINUTES || 15)) * 60 * 1000;
 let monitorBusy = false;
 async function safeMonitor() { if (monitorBusy) return; monitorBusy = true; try { await monitorOnce(); } catch (e) { console.error('Market monitor failed:', e.message); } finally { monitorBusy = false; } }
-app.listen(Number(process.env.PORT || 8080), () => { console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`); safeMonitor(); setInterval(safeMonitor, intervalMs); traderRadar.start(); });
+async function startServer() {
+  const restore = await restoreFiles(DATA_DIR);
+  persistentStorageConfigured = Boolean(restore.configured && restore.healthy);
+  pushReady = Boolean(vapidCredentialsValid && persistentStorageConfigured);
+  if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
+  console.log('Durable storage restore:', JSON.stringify(restore));
+  signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
+  traderRadar = new TraderRadar({ dataDir: DATA_DIR, sendPush, wallets: (process.env.TRADER_RADAR_WALLETS || '').split(',').map(s => s.trim()).filter(Boolean), WebSocketImpl: require('ws'), logger: console });
+  app.listen(Number(process.env.PORT || 8080), () => {
+    console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
+    safeMonitor();
+    setInterval(safeMonitor, intervalMs);
+    traderRadar.start();
+  });
+}
+startServer().catch(error => { console.error('Backend startup failed:', error); process.exitCode = 1; });
