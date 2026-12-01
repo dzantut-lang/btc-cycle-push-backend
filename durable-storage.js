@@ -6,6 +6,7 @@ const path = require('node:path');
 const PREFIX = 'btc-cycle-intelligence:v1:file:';
 const FILES = [
   'subscriptions.json',
+  'btc-pulse-state.json',
   'last-signal.json',
   'ai-signal-observer.json',
   'trader-radar-events.json',
