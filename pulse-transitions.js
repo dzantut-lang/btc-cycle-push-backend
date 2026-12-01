@@ -81,7 +81,7 @@ class PulseTransitionTracker {
     const push = await this.sendPush({
       title,
       body,
-      tag: 'btc-pulse-transition-' + previous + '-' + normalized,
+      tag: 'btc-pulse-transition-' + previous + '-' + normalized + '-' + this.now(),
       url: '/',
       eventType: 'btc-pulse-transition',
       previousState: previous,
