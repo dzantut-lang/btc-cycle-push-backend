@@ -30,7 +30,8 @@ function status() {
   return {
     provider: 'Upstash Redis REST',
     configured: config().configured,
-    persistenceEnabled: true,
+    persistenceEnabled: config().configured && !lastWriteError,
+    connected: config().configured && !lastWriteError,
     restoredFiles,
     seededFiles,
     lastWriteAt,
