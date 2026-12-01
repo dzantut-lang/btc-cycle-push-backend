@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { persistFile } = require('./durable-storage');
 
 const SYMBOLS = new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'LINKUSDT']);
 const MAX_SIGNALS = 1500;
@@ -31,6 +32,7 @@ class SignalObserver {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(temp, JSON.stringify(this.state));
       fs.renameSync(temp, this.file);
+      persistFile(this.file).catch(() => {});
       return true;
     } catch {
       try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch {}
