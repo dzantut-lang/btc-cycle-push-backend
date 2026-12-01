@@ -18,6 +18,7 @@ let lastWriteAt = null;
 let lastWriteError = null;
 let restoredFiles = 0;
 let seededFiles = 0;
+const pendingWrites = new Map();
 
 function config() {
   const url = String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
@@ -58,16 +59,20 @@ async function command(args) {
 async function persistFile(filePath) {
   const name = path.basename(filePath);
   if (!FILES.includes(name)) return false;
-  try {
+  const previous = pendingWrites.get(name) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
     const content = await fs.promises.readFile(filePath, 'utf8');
     await command(['SET', PREFIX + name, content]);
     lastWriteAt = new Date().toISOString();
     lastWriteError = null;
     return true;
-  } catch (error) {
+  }).catch(error => {
     lastWriteError = String(error && error.message || error);
     return false;
-  }
+  });
+  pendingWrites.set(name, task);
+  try { return await task; }
+  finally { if (pendingWrites.get(name) === task) pendingWrites.delete(name); }
 }
 
 async function restoreFiles(dataDir) {
@@ -98,6 +103,7 @@ async function restoreFiles(dataDir) {
       lastWriteError = String(error && error.message || error);
     }
   }
+  if (healthy) lastWriteError = null;
   return { configured: true, healthy, restoredFiles, seededFiles, error: lastWriteError };
 }
 
