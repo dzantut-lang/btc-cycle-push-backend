@@ -20,7 +20,6 @@ const ALIASES = {
   buy_strong: 'strong_buy',
   aguardar: 'wait',
   wait: 'wait',
-  neutral: 'wait',
   venda: 'sell',
   sell: 'sell',
   venda_forte: 'strong_sell',
