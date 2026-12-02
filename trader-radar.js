@@ -127,8 +127,9 @@ class TraderRadar {
     const body=isEntry
       ? e.trader+' abriu '+(e.direction==='LONG'?'LONG':'SHORT')+' em BTC a $'+e.price.toLocaleString('en-US')+' · '+e.size+' BTC. Entrada observada; não é recomendação.'
       : e.trader+' '+(e.isFullClose?'encerrou':'reduziu')+' '+(e.direction==='CLOSE_LONG'?'LONG':'SHORT')+' em BTC a $'+e.price.toLocaleString('en-US')+' · '+e.size+' BTC'+pnl+'. Execução observada; não é recomendação.';
-    // Trader Radar events remain visible in the panel and event history,
-    // but deliberately do not generate push notifications.
+    if(suppressPush)return e;
+    try{await this.sendPush({title,body,tag:'trader-radar-'+id,url:'/?panel=trader-radar',eventType:isEntry?'trader-radar-new-btc-entry':'trader-radar-position-exit',trade:e});}
+    catch(err){this.logger.error('Trader Radar push:',err.message);}
     return e;
   }
   status(){return {ok:true,running:this.running,source:'Hyperliquid public API/WebSocket',websocketUrl:HL_WS,watchedWallets:this.wallets.size,connectedWallets:this.connected.size,lastDiscoveryAt:this.lastDiscoveryAt,lastError:this.lastError,eventCount:this.events.length,rankedEligible:this.rankedTraders().filter(x=>x.eligibleForRanking).length,rankingMinimumClosedTrades:20,rules:{symbol:'BTC',events:'novas entradas, reduções e saídas observadas',acceptedDirections:['Open Long','Open Short','Close Long','Close Short'],requiresFlatStartPosition:true,snapshotAlerts:false,deduplication:true}};}
