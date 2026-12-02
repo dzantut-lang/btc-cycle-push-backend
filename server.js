@@ -22,7 +22,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
 function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2)); persistFile(file).catch(() => {}); }
 function subscriptions() { return readJson(SUBS_FILE, []); }
-async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); return await persistFile(SUBS_FILE); }
+async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); const ok = await persistFile(SUBS_FILE, { immediate: true }); if (!ok) pushReady = false; else pushReady = Boolean(vapidCredentialsValid && persistentStorageStatus().persistenceEnabled); return ok; }
 const publicKey = process.env.VAPID_PUBLIC_KEY || '';
 const privateKey = process.env.VAPID_PRIVATE_KEY || '';
 const subject = process.env.VAPID_SUBJECT || '';
@@ -52,7 +52,7 @@ function requireAdmin(req, res, next) {
 }
 function validSubscription(s) { return s && s.endpoint && s.keys && s.keys.p256dh && s.keys.auth; }
 async function sendPush(payload) {
-  if (!pushReady) return { sent: 0, failed: 0, skipped: 'VAPID_NOT_CONFIGURED' };
+  if (!pushReady || !persistentStorageStatus().persistenceEnabled) return { sent: 0, failed: 0, skipped: 'PUSH_STORAGE_NOT_READY' };
   const all = subscriptions(); let sent = 0, failed = 0; const keep = [];
   for (const sub of all) {
     try { await webpush.sendNotification(sub, JSON.stringify(payload), { TTL: 300 }); sent++; keep.push(sub); }
@@ -426,11 +426,14 @@ app.get('/api/crypto-news', async (req,res) => {
 
 app.get('/health', (_req,res) => {
   const radar = traderRadar.status();
+  const storage = persistentStorageStatus();
+  persistentStorageConfigured = Boolean(storage.configured && storage.persistenceEnabled);
+  pushReady = Boolean(vapidCredentialsValid && persistentStorageConfigured);
   const pushRequirementsMissing = [];
   if (!publicKey || !privateKey || publicKey.startsWith('REPLACE_') || privateKey.startsWith('REPLACE_')) pushRequirementsMissing.push('VAPID_KEYS');
   if (!subjectConfigured) pushRequirementsMissing.push('VAPID_SUBJECT');
   if (!persistentStorageConfigured) pushRequirementsMissing.push('PERSISTENT_STORAGE');
-  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: persistentStorageStatus(), pulseNotifications: pulseTransitionTracker.status(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
+  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: storage, pulseNotifications: pulseTransitionTracker.status(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
 });
 app.post('/api/ai/observer/snapshot', observerRateLimit, (req,res) => {
   const origin = req.get('origin') || '';
@@ -688,6 +691,11 @@ async function startServer() {
     safeMonitor();
     setInterval(safeMonitor, intervalMs);
     traderRadar.start();
+    setInterval(async () => {
+      const healthy = await checkStorageConnection();
+      persistentStorageConfigured = Boolean(healthy);
+      pushReady = Boolean(vapidCredentialsValid && healthy);
+    }, 60000).unref?.();
   });
 }
 startServer().catch(error => { console.error('Backend startup failed:', error); process.exitCode = 1; });
