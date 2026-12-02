@@ -278,65 +278,86 @@ app.get('/api/supply-pressure', async (req,res) => {
   const now=Date.now();
   if(supplyPressureCache.data.length&&now-supplyPressureCache.fetchedAt<15*60*1000&&String(req.query.refresh||'')!=='1')
     return res.set('Cache-Control','public, max-age=300, stale-while-revalidate=900').json({ok:true,...supplyPressureCache,stale:false,cache:'fresh'});
-  if(supplyPressurePending){try{return res.set('Cache-Control','no-store').json(await supplyPressurePending);}catch(error){return res.status(502).json({ok:false,error:'supply_pressure_unavailable',details:String(error.message||error)});}}
+  if(supplyPressurePending){
+    try{return res.set('Cache-Control','no-store').json(await supplyPressurePending);}
+    catch(error){return res.status(502).json({ok:false,error:'supply_pressure_unavailable',details:String(error.message||error)});}
+  }
   supplyPressurePending=(async()=>{
     const metricId='bitcoin-percent-supply-in-profit';
-    const apiBase='https://data.explore21.com/v1/metrics/'+metricId;
-    const csvUrl=apiBase+'?from=2011-08-18&format=csv';
-    const parseCsv=csv=>{
-      const lines=String(csv||'').replace(/^\\uFEFF/,'').trim().split(/\\r?\\n/);
-      if(lines.length<1000)throw new Error('Explore21 CSV sem histórico suficiente ('+lines.length+' linhas)');
-      const headers=lines[0].split(',').map(v=>v.trim().toLowerCase());
-      const di=headers.indexOf('date'),vi=headers.indexOf('percent_supply_in_profit'),pi=headers.indexOf('btc_close_usd');
-      if(di<0||vi<0||pi<0)throw new Error('Colunas CSV Explore21 inesperadas: '+headers.join(','));
-      const out=[];
-      for(let i=1;i<lines.length;i++){
-        const c=lines[i].split(','),date=String(c[di]||'').trim(),profit=Number(c[vi]),price=Number(c[pi]);
-        if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)||!Number.isFinite(profit)||profit<0||profit>100||!Number.isFinite(price)||price<=0)continue;
-        out.push({date,supplyInProfitPct:Number(profit.toFixed(4)),supplyInLossPct:Number((100-profit).toFixed(4)),btcCloseUsd:price});
-      }
-      if(out.length<1000)throw new Error('Explore21 CSV com poucos registros válidos ('+out.length+')');
-      return out;
-    };
-    let rows=[],sourceMode='JSON';
-    let jsonError=null;
-    try{
-      const response=await fetch(apiBase+'?from=2011-08-18',{headers:{accept:'application/json','user-agent':'BTC-Cycle-Intelligence/1.0'},signal:AbortSignal.timeout(20000)});
-      if(!response.ok)throw new Error('Explore21 JSON HTTP '+response.status);
-      const payload=await response.json();
-      const candidates=Array.isArray(payload)?payload:
-        Array.isArray(payload.data)?payload.data:
-        Array.isArray(payload.rows)?payload.rows:
-        Array.isArray(payload.results)?payload.results:
-        Array.isArray(payload.values)?payload.values:
-        Array.isArray(payload.observations)?payload.observations:
-        Array.isArray(payload.series)?payload.series:[];
-      for(const item of candidates){
-        if(!item||typeof item!=='object')continue;
-        const date=String(item.date??item.day??item.d??'').slice(0,10);
-        const profit=Number(item.percent_supply_in_profit??item.supply_in_profit_pct??item.supplyInProfitPct??item.value??item.metric_value);
-        const price=Number(item.btc_close_usd??item.btcCloseUsd??item.close_usd??item.price_usd);
-        if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)||!Number.isFinite(profit)||profit<0||profit>100||!Number.isFinite(price)||price<=0)continue;
-        rows.push({date,supplyInProfitPct:Number(profit.toFixed(4)),supplyInLossPct:Number((100-profit).toFixed(4)),btcCloseUsd:price});
-      }
-      if(rows.length<1000)throw new Error('JSON sem série diária reconhecida ('+rows.length+' pontos)');
-    }catch(error){
-      jsonError=String(error.message||error);
-      sourceMode='CSV via API oficial';
-      const response=await fetch(csvUrl,{headers:{accept:'text/csv','user-agent':'BTC-Cycle-Intelligence/1.0'},signal:AbortSignal.timeout(25000)});
-      if(!response.ok)throw new Error(jsonError+'; CSV API HTTP '+response.status);
-      rows=parseCsv(await response.text());
+    const csvUrl='https://charts.explore21.com/data/'+metricId+'.csv';
+    const response=await fetch(csvUrl,{
+      headers:{accept:'text/csv','user-agent':'BTC-Cycle-Intelligence/1.0'},
+      signal:AbortSignal.timeout(25000)
+    });
+    if(!response.ok)throw new Error('Explore21 CSV HTTP '+response.status);
+    const csv=(await response.text()).replace(/^\uFEFF/,'').trim();
+    const lines=csv.split(/\r?\n/);
+    if(lines.length<1000)throw new Error('Explore21 CSV sem histórico suficiente ('+lines.length+' linhas)');
+    const headers=lines[0].split(',').map(v=>v.trim().toLowerCase());
+    const dateIndex=headers.indexOf('date');
+    const profitIndex=headers.indexOf('percent_supply_in_profit');
+    const priceIndex=headers.indexOf('btc_close_usd');
+    if(dateIndex<0||profitIndex<0||priceIndex<0)
+      throw new Error('Colunas CSV Explore21 inesperadas: '+headers.join(','));
+    const rows=[];
+    for(let i=1;i<lines.length;i++){
+      const columns=lines[i].split(',');
+      const date=String(columns[dateIndex]||'').trim();
+      const profit=Number(columns[profitIndex]);
+      const price=Number(columns[priceIndex]);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(profit)||profit<0||profit>100||!Number.isFinite(price)||price<=0)continue;
+      rows.push({
+        date,
+        supplyInProfitPct:Number(profit.toFixed(4)),
+        supplyInLossPct:Number((100-profit).toFixed(4)),
+        btcCloseUsd:price
+      });
     }
     rows.sort((a,b)=>a.date.localeCompare(b.date));
-    if(rows.length<1000)throw new Error('Cobertura histórica insuficiente: '+rows.length);
+    if(rows.length<1000)throw new Error('Explore21 CSV com poucos registros válidos ('+rows.length+')');
     const latest=rows[rows.length-1];
-    return {ok:true,fetchedAt:Date.now(),source:'Explore21',sourceMode,sourceUrl:'https://charts.explore21.com/bitcoin-percent-supply-in-profit',license:'CC-BY-4.0',attribution:'Data: Explore21 — https://charts.explore21.com/bitcoin-percent-supply-in-profit',methodology:'Supply in Loss = 100% − percent_supply_in_profit. A métrica pondera cada moeda pela quantidade e compara o último preço de movimentação com o fechamento diário.',latest,data:rows,cache:'refreshed',stale:false};
+    return {
+      ok:true,
+      fetchedAt:Date.now(),
+      source:'Explore21',
+      sourceMode:'CSV oficial',
+      sourceUrl:'https://charts.explore21.com/bitcoin-percent-supply-in-profit',
+      license:'CC-BY-4.0',
+      attribution:'Data: Explore21 — https://charts.explore21.com/bitcoin-percent-supply-in-profit',
+      methodology:'Supply in Loss = 100% − percent_supply_in_profit. A métrica pondera cada moeda pela quantidade e compara o último preço de movimentação com o fechamento diário.',
+      latest,
+      data:rows,
+      cache:'refreshed',
+      stale:false
+    };
   })().then(result=>{
-    supplyPressureCache={fetchedAt:result.fetchedAt,data:result.data,latest:result.latest,source:result.source,sourceMode:result.sourceMode,sourceUrl:result.sourceUrl,license:result.license,attribution:result.attribution,methodology:result.methodology};
+    supplyPressureCache={
+      fetchedAt:result.fetchedAt,
+      data:result.data,
+      latest:result.latest,
+      source:result.source,
+      sourceMode:result.sourceMode,
+      sourceUrl:result.sourceUrl,
+      license:result.license,
+      attribution:result.attribution,
+      methodology:result.methodology
+    };
     return result;
   }).finally(()=>{supplyPressurePending=null;});
-  try{const result=await supplyPressurePending;res.set('Cache-Control','public, max-age=300, stale-while-revalidate=900').json(result);}
-  catch(error){console.error('BTC Supply Pressure feed unavailable:',error.message);if(supplyPressureCache.data.length)return res.set('Cache-Control','no-store').json({ok:true,...supplyPressureCache,stale:true,cache:'stale',warning:'Fonte atual indisponível; último histórico validado preservado.'});res.status(502).set('Cache-Control','no-store').json({ok:false,error:'supply_pressure_unavailable',message:'Não foi possível validar a série Supply in Loss.',details:String(error.message||error)});}
+  try{
+    const result=await supplyPressurePending;
+    res.set('Cache-Control','public, max-age=300, stale-while-revalidate=900').json(result);
+  }catch(error){
+    console.error('BTC Supply Pressure feed unavailable:',error.message);
+    if(supplyPressureCache.data.length)
+      return res.set('Cache-Control','no-store').json({ok:true,...supplyPressureCache,stale:true,cache:'stale',warning:'Fonte atual indisponível; último histórico validado preservado.'});
+    res.status(502).set('Cache-Control','no-store').json({
+      ok:false,
+      error:'supply_pressure_unavailable',
+      message:'Não foi possível validar a série Supply in Loss.',
+      details:String(error.message||error)
+    });
+  }
 });
 
 app.get('/api/etf-flow', async (req,res) => {
