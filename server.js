@@ -8,7 +8,7 @@ const path = require('path');
 const { TraderRadar } = require('./trader-radar');
 const { SignalObserver } = require('./signal-observer');
 const { getAnalysis: getEtfFlowAnalysis } = require('./etf-flow');
-const { persistFile, restoreFiles, status: persistentStorageStatus, isConfigured } = require('./durable-storage');
+const { persistFile, restoreFiles, status: persistentStorageStatus, checkConnection: checkStorageConnection, isConfigured } = require('./durable-storage');
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
