@@ -467,7 +467,7 @@ function pulseOriginGuard(req, res, next) {
   next();
 }
 
-app.get('/api/push/public-key', (_req,res) => { if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
+app.get('/api/push/public-key', (_req,res) => { pushReady = Boolean(vapidCredentialsValid && persistentStorageStatus().persistenceEnabled); if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and healthy persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
 app.post('/api/push/subscribe', async (req,res) => {
   // Never claim a device is registered when the server cannot actually deliver Web Push.
   if (!pushReady) return res.status(503).json({ error: 'push_not_ready', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' });
