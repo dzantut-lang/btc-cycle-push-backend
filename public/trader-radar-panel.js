@@ -3,8 +3,9 @@
   function mountTraderRadarPanel(root, apiBase, options = {}) {
     if (!root) throw new Error('Container do Trader Radar não encontrado');
     const base = String(apiBase || '').replace(/\/$/, '');
-    const refreshMs = Math.max(5000, Number(options.refreshMs) || 5000);
-    let stopped = false, timer = null, chartInterval = '4h', chartRenderSeq = 0, lastPositionSnapshot = null;
+    const refreshMs = Math.max(15000, Number(options.refreshMs) || 30000);
+    const chartRefreshMs = Math.max(60000, Number(options.chartRefreshMs) || 120000);
+    let stopped = false, timer = null, chartTimer = null, chartInterval = '4h', chartRenderSeq = 0, lastPositionSnapshot = null, lastChartRefreshAt = 0, chartBusy = false;
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const money = n => Number(n).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
     const compactMoney = n => { const value = Number(n); if (!Number.isFinite(value)) return '—'; const abs = Math.abs(value); if (abs >= 1e9) return '$' + (value / 1e9).toFixed(2) + 'B'; if (abs >= 1e6) return '$' + (value / 1e6).toFixed(2) + 'M'; if (abs >= 1e4) return '$' + (value / 1e3).toFixed(1) + 'K'; return money(value); };
@@ -27,12 +28,13 @@
           @media(max-width:420px){.trader-radar{padding:12px}.tr-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.tr-stat{padding:8px}.tr-stat strong{font-size:1rem}}
         </style>
         <div class="tr-head"><div><div class="tr-title">₿ Trader Radar · BTC</div><div class="tr-sub">Fluxo público observado na Hyperliquid · BTC</div></div><span class="tr-pill" data-status>Conectando…</span></div><div class="tr-sub" data-freshness>Verificando conexão e atualização dos dados…</div>
-<h3>As 5 maiores posições BTC abertas agora</h3><div class="tr-sub">Atualização automática a cada 10 segundos. A lista e o gráfico mostram somente as cinco maiores posições abertas por notional entre as carteiras monitoradas. Candles e posições são atualizados em ciclos curtos, conforme disponibilidade da fonte pública.</div><div data-open-positions class="tr-rankings"><div class="tr-empty">Consultando posições abertas na Hyperliquid…</div></div><div data-flow-summary class="tr-flow-summary"><div class="tr-meta">Calculando a concentração LONG x SHORT das cinco maiores posições…</div></div><h3>Gráfico BTC · posições abertas</h3><div class="tr-sub">Verde = LONG aberta; vermelho = SHORT aberta. Os pontos numerados indicam o preço de entrada e correspondem à lista acima. Selecione um ponto para consultar os detalhes.</div><div class="tr-chart-intervals" role="group" aria-label="Período dos candles"><button type="button" data-tr-interval="1h">1 hora</button><button type="button" data-tr-interval="4h" class="active">4 horas</button><button type="button" data-tr-interval="1d">Diário</button></div><div class="tr-chart-wrap" data-trader-chart><div class="tr-chart-empty">Carregando gráfico de posições…</div></div>
+<h3>As 5 maiores posições BTC abertas agora</h3><div class="tr-sub">Posições: atualização automática a cada 30 segundos. Gráfico: atualização independente a cada 2 minutos. O WebSocket continua observando execuções em tempo real.</div><div data-open-positions class="tr-rankings"><div class="tr-empty">Consultando posições abertas na Hyperliquid…</div></div><div data-flow-summary class="tr-flow-summary"><div class="tr-meta">Calculando a concentração LONG x SHORT das cinco maiores posições…</div></div><h3>Gráfico BTC · posições abertas</h3><div class="tr-sub">Verde = LONG aberta; vermelho = SHORT aberta. Os pontos numerados indicam o preço de entrada e correspondem à lista acima. Selecione um ponto para consultar os detalhes.</div><div class="tr-chart-intervals" role="group" aria-label="Período dos candles"><button type="button" data-tr-interval="1h">1 hora</button><button type="button" data-tr-interval="4h" class="active">4 horas</button><button type="button" data-tr-interval="1d">Diário</button></div><div class="tr-chart-wrap" data-trader-chart><div class="tr-chart-empty">Carregando gráfico de posições…</div></div>
         <div class="tr-foot">Dados públicos da Hyperliquid. Os pontos refletem execuções observadas e podem ter atraso; não são recomendações.</div>
       </section>`;
     const statusEl = root.querySelector('[data-status]'), freshnessEl = root.querySelector('[data-freshness]'), chartEl = root.querySelector('[data-trader-chart]'), openPositionsEl = root.querySelector('[data-open-positions]'), flowSummaryEl = root.querySelector('[data-flow-summary]');
     async function renderTraderChart(positions,recentEvents=[]) {
-      if (!chartEl) return;
+      if (!chartEl || chartBusy || (typeof document !== 'undefined' && document.hidden)) return;
+      chartBusy = true;
       const renderSeq = ++chartRenderSeq, intervalAtStart = chartInterval;
       try {
         const [res,dailyRes] = await Promise.all([fetch(base+'/api/trader-radar/candles?interval='+encodeURIComponent(intervalAtStart)+'&limit=500',{cache:'no-store'}),fetch(base+'/api/trader-radar/candles?interval=1d&limit=260',{cache:'no-store'})]);
@@ -76,6 +78,7 @@
           marker.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();showPosition();}});
         });
       } catch(err){if(renderSeq===chartRenderSeq&&!stopped)chartEl.innerHTML='<div class="tr-chart-empty">'+esc(err.message||'Não foi possível carregar candles BTC')+'</div>';}
+      finally { chartBusy = false; }
     }
     let refreshBusy=false;
     async function refresh() {
@@ -92,9 +95,10 @@
         const updatedAt=Number(p.updatedAt)||0,ageSec=updatedAt?Math.max(0,Math.round((Date.now()-updatedAt)/1000)):null;
         const connectionText=Number(p.successfulWallets??s.connectedWallets??0)+'/'+Number(p.monitoredWallets??s.watchedWallets??0)+' carteiras consultadas com sucesso';
         const freshness=ageSec===null?'horário da consulta indisponível':ageSec<90?'posições consultadas há '+ageSec+' s':'ATENÇÃO: consulta há '+Math.floor(ageSec/60)+' min';
-        if(freshnessEl)freshnessEl.textContent=connectionText+' · '+freshness+(p.stale?' · ATENÇÃO: exibindo último snapshot válido; a consulta atual falhou':p.partial?' · consulta parcial: '+Number(p.failedWallets||0)+' carteira(s) sem resposta nesta rodada':'')+(p.stale&&(p.error||s.lastError)?' · detalhe: '+String(p.error||s.lastError):'')+'. Universo limitado às até 50 carteiras elegíveis monitoradas; não representa todas as contas da Hyperliquid. Atualização automática aproximada a cada 5 s.';
+        if(freshnessEl)freshnessEl.textContent=connectionText+' · '+freshness+(p.stale?' · ATENÇÃO: exibindo último snapshot válido; a consulta atual falhou':p.partial?' · consulta parcial: '+Number(p.failedWallets||0)+' carteira(s) sem resposta nesta rodada':'')+(p.stale&&(p.error||s.lastError)?' · detalhe: '+String(p.error||s.lastError):'')+'. Universo limitado às até 50 carteiras elegíveis monitoradas; posições atualizadas em ciclos de 30 s e gráfico a cada 2 min.';
         if(!pRes.ok||p.ok!==true)throw new Error(p.message||p.error||'Posições indisponíveis');
         const allPositions=(Array.isArray(p.allPositions)?p.allPositions:(Array.isArray(p.positions)?p.positions:[])).filter(pos=>['LONG','SHORT'].includes(String(pos.direction||'').toUpperCase()));
+         lastPositionSnapshot=allPositions.slice();
         const positions=allPositions.slice().sort((a,b)=>(Number(b.notionalUsd)||0)-(Number(a.notionalUsd)||0)).slice(0,5);
         const eventsRes=await fetch(base+'/api/trader-radar/events?limit=80',{cache:'no-store'}).catch(()=>null);
         const eventPayload=eventsRes&&eventsRes.ok?await eventsRes.json():{events:[]};
@@ -106,13 +110,18 @@
         const bias=totalUsd===0?'Sem dados suficientes':Math.abs(netPct)<15?'Fluxo equilibrado':netPct>0?'Maior exposição em LONG':'Maior exposição em SHORT';
         const largest=positions.length?Math.max(...positions.map(pos=>Math.max(0,Number(pos.notionalUsd)||0))):0,concentration=totalUsd?largest/totalUsd*100:0;
         if(flowSummaryEl)flowSummaryEl.innerHTML='<div class="tr-meta">CONFLUÊNCIA DOS 5 MAIORES · EXPOSIÇÃO ABERTA</div><div class="tr-flow-bias">'+bias+' · saldo '+(netPct>0?'+':'')+netPct.toFixed(1)+'%</div><div class="tr-flow-bar"><span class="tr-flow-long" style="width:'+longPct.toFixed(2)+'%"></span><span class="tr-flow-short" style="width:'+shortPct.toFixed(2)+'%"></span></div><div class="tr-flow-stats"><div><strong style="color:#35d49a">'+money(longUsd)+'</strong><span>LONG · '+longPositions.length+' posição(ões) · '+longPct.toFixed(1)+'%</span></div><div><strong style="color:#fb7185">'+money(shortUsd)+'</strong><span>SHORT · '+shortPositions.length+' posição(ões) · '+shortPct.toFixed(1)+'%</span></div></div><div class="tr-flow-note">Notional combinado: '+money(totalUsd)+'. Maior posição representa '+concentration.toFixed(1)+'% do total. Leitura de posicionamento, não previsão: posições grandes podem estar protegidas, alavancadas ou em hedge.</div>';
-        await renderTraderChart(positions,recentEvents);
+        if(!lastChartRefreshAt || Date.now()-lastChartRefreshAt>=chartRefreshMs){
+          lastChartRefreshAt=Date.now();
+          await renderTraderChart(positions,recentEvents);
+        }
       } catch(err){statusEl.textContent='Falha ao atualizar';statusEl.className='tr-pill';if(openPositionsEl)openPositionsEl.innerHTML='<div class="tr-error">'+esc(err.message)+'<br><span class="tr-meta">Confira a disponibilidade do backend e tente novamente.</span></div>';}
-      finally{refreshBusy=false;if(!stopped)timer=setTimeout(refresh,refreshMs);}
+      finally{refreshBusy=false;if(!stopped)timer=setTimeout(refresh,typeof document!=='undefined'&&document.hidden?60000:refreshMs);}
     }
-    root.querySelectorAll('[data-tr-interval]').forEach(button=>button.addEventListener('click',()=>{chartInterval=button.getAttribute('data-tr-interval')||'4h';root.querySelectorAll('[data-tr-interval]').forEach(b=>b.classList.toggle('active',b===button));refresh();}));
+    root.querySelectorAll('[data-tr-interval]').forEach(button=>button.addEventListener('click',()=>{chartInterval=button.getAttribute('data-tr-interval')||'4h';root.querySelectorAll('[data-tr-interval]').forEach(b=>b.classList.toggle('active',b===button));lastChartRefreshAt=Date.now();renderTraderChart(lastPositionSnapshot||[],[]);}));
+    const onVisibilityChange=()=>{if(!stopped&&!document.hidden){clearTimeout(timer);refresh();}};
+    if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisibilityChange);
     refresh();
-    return { refresh, destroy(){stopped=true;clearTimeout(timer);root.innerHTML='';} };
+    return { refresh, destroy(){stopped=true;clearTimeout(timer);clearTimeout(chartTimer);if(typeof document!=='undefined')document.removeEventListener('visibilitychange',onVisibilityChange);root.innerHTML='';} };
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { mountTraderRadarPanel };
   global.mountTraderRadarPanel = mountTraderRadarPanel;
