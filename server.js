@@ -5,7 +5,6 @@ const cors = require('cors');
 const webpush = require('web-push');
 const fs = require('fs');
 const path = require('path');
-const { TraderRadar } = require('./trader-radar');
 const { SignalObserver } = require('./signal-observer');
 const { getAnalysis: getEtfFlowAnalysis } = require('./etf-flow');
 const { persistFile, restoreFiles, status: persistentStorageStatus, isConfigured } = require('./durable-storage');
@@ -44,7 +43,6 @@ function observerRateLimit(req, res, next) {
   if (previous.count > 30) return res.status(429).json({ error: 'rate_limited' });
   next();
 }
-let traderRadar;
 
 function requireAdmin(req, res, next) {
   if (!adminSecret || req.get('authorization') !== `Bearer ${adminSecret}`) return res.status(401).json({ error: 'unauthorized' });
@@ -514,12 +512,11 @@ app.get('/api/crypto-news', async (req,res) => {
 });
 
 app.get('/health', (_req,res) => {
-  const radar = traderRadar.status();
+  const pushRequirementsMissing = [];
   const pushRequirementsMissing = [];
   if (!publicKey || !privateKey || publicKey.startsWith('REPLACE_') || privateKey.startsWith('REPLACE_')) pushRequirementsMissing.push('VAPID_KEYS');
   if (!subjectConfigured) pushRequirementsMissing.push('VAPID_SUBJECT');
   if (!persistentStorageConfigured) pushRequirementsMissing.push('PERSISTENT_STORAGE');
-  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: persistentStorageStatus(), pulseNotifications: pulseTransitionTracker.status(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
 });
 app.post('/api/ai/observer/snapshot', observerRateLimit, (req,res) => {
   const origin = req.get('origin') || '';
@@ -597,170 +594,6 @@ app.post('/api/admin/notify', requireAdmin, async (req,res) => {
 });
 app.get('/api/market/signal', (_req,res) => res.status(503).json({ error: 'official_engine_not_integrated', message: 'O motor público do backend não está sincronizado com o motor oficial do dashboard. O endpoint de sinal foi bloqueado para impedir que uma heurística diária seja confundida com o sinal oficial de 3 dias.', officialEngineIntegrated: false, officialTimeframe: '3d', legacyEngineTimeframe: '1d', marketSignalAlertsEnabled: false }));
 app.post('/api/admin/check-now', requireAdmin, async (_req,res) => { try { res.json(await monitorOnce()); } catch (e) { res.status(502).json({ error: 'monitor_failed', message: e.message }); } });
-app.get('/api/trader-radar/panel.js', (_req,res) => { res.type('application/javascript').set('Cache-Control','no-store').sendFile(path.join(__dirname,'public','trader-radar-panel.js')); });
-// Short server-side cache and request coalescing prevent mobile refreshes from
-// firing duplicate upstream candle requests. Keep stale data only as an explicitly
-// labelled fallback when Hyperliquid is temporarily unavailable.
-const traderRadarCandleCache = new Map();
-const traderRadarCandleRequests = new Map();
-app.get('/api/trader-radar/candles', async (req,res) => {
-  const allowed = new Set(['1m','5m','15m','1h','4h','1d']);
-  const interval = allowed.has(String(req.query.interval)) ? String(req.query.interval) : '1m';
-  const limit = Math.min(500, Math.max(20, Number(req.query.limit) || 120));
-  const duration = ({'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000})[interval];
-  const key = interval + ':' + limit;
-  const now = Date.now();
-  const cached = traderRadarCandleCache.get(key);
-  const candleCacheTtl = ({'1m':15000,'5m':30000,'15m':60000,'1h':120000,'4h':180000,'1d':300000})[interval];
-  if (cached && now - cached.fetchedAt < candleCacheTtl) {
-    return res.set('Cache-Control','no-store').json({...cached.payload, cache:{state:'fresh',ageMs:now-cached.fetchedAt}});
-  }
-  try {
-    let pending = traderRadarCandleRequests.get(key);
-    if (!pending) {
-      const endTime = now;
-      pending = (async () => {
-        const response = await fetch('https://api.hyperliquid.xyz/info', {
-          method: 'POST',
-          headers: {'content-type':'application/json','accept':'application/json'},
-          body: JSON.stringify({type:'candleSnapshot',req:{coin:'BTC',interval,startTime:endTime-limit*duration,endTime}}),
-          signal: AbortSignal.timeout(8000)
-        });
-        if (!response.ok) throw new Error('Hyperliquid HTTP ' + response.status);
-        const candles = await response.json();
-        if (!Array.isArray(candles) || candles.some(c => !c || !Number.isFinite(Number(c.t)) || !Number.isFinite(Number(c.c)))) {
-          throw new Error('Resposta de candles inválida');
-        }
-        const payload = {source:'Hyperliquid BTC candles',interval,candles};
-        traderRadarCandleCache.set(key,{fetchedAt:Date.now(),payload});
-        return payload;
-      })();
-      traderRadarCandleRequests.set(key,pending);
-    }
-    const payload = await pending;
-    res.set('Cache-Control','no-store').json({...payload,cache:{state:'refreshed',ageMs:0}});
-  } catch (e) {
-    const fallback = traderRadarCandleCache.get(key);
-    if (fallback) {
-      return res.set('Cache-Control','no-store').json({...fallback.payload,cache:{state:'stale-fallback',ageMs:Date.now()-fallback.fetchedAt,error:String(e.message||e)}});
-    }
-    res.status(502).json({error:'hyperliquid_candles_unavailable',message:String(e.message||e),retryable:true});
-  } finally {
-    traderRadarCandleRequests.delete(key);
-  }
-});
-
-// Snapshot of currently open BTC positions for monitored public Hyperliquid wallets.
-// This is deliberately limited to the Trader Radar's tracked wallets, not every Hyperliquid account.
-let hyperliquidOpenPositionsCache = { updatedAt: 0, positions: [], error: null };
-let hyperliquidOpenPositionsPromise = null;
-async function refreshHyperliquidOpenPositions() {
-  const now = Date.now();
-  if (now - hyperliquidOpenPositionsCache.updatedAt < 60000) return hyperliquidOpenPositionsCache;
-  if (hyperliquidOpenPositionsPromise) return hyperliquidOpenPositionsPromise;
-  hyperliquidOpenPositionsPromise = (async () => {
-    const wallets = [...traderRadar.wallets.values()].filter(w => /^0x[a-f0-9]{40}$/i.test(String(w.address || ''))).sort((a,b) => (Number(b.accountValue) || 0) - (Number(a.accountValue) || 0)).slice(0, 50);
-    const results = [];
-    // Use bounded concurrency to reduce total refresh latency without flooding Hyperliquid.
-    // Each wallet remains isolated: one timeout must not cancel or delay successful peers.
-    for (let offset = 0; offset < wallets.length; offset += 10) {
-      const batch = wallets.slice(offset, offset + 10);
-      results.push(...await Promise.all(batch.map(async wallet => {
-      try {
-        const response = await fetch('https://api.hyperliquid.xyz/info', {
-          method: 'POST',
-          headers: {'content-type':'application/json','accept':'application/json'},
-          body: JSON.stringify({type:'clearinghouseState',user:wallet.address}),
-          signal: AbortSignal.timeout(7000)
-        });
-        if (!response.ok) throw new Error('Hyperliquid HTTP ' + response.status);
-        const state = await response.json();
-        const assetPositions = Array.isArray(state.assetPositions) ? state.assetPositions : [];
-        return assetPositions.map(item => {
-          const p = item && item.position;
-          if (!p || String(p.coin).toUpperCase() !== 'BTC') return null;
-          const signedSize = Number(p.szi), entryPrice = Number(p.entryPx);
-          const notional = Math.abs(Number(p.positionValue)) || Math.abs(signedSize) * entryPrice;
-          if (!Number.isFinite(signedSize) || Math.abs(signedSize) < 1e-10 || !Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(notional) || notional <= 0) return null;
-          const direction = signedSize > 0 ? 'LONG' : 'SHORT';
-          const activeCycle = traderRadar.closeCycles && traderRadar.closeCycles[String(wallet.address).toLowerCase()];
-          const cycleDirection = activeCycle && String(activeCycle.direction || '').toUpperCase();
-          const entryTime = activeCycle && cycleDirection === direction && activeCycle.openedAt ? Date.parse(activeCycle.openedAt) : null;
-          return {
-            wallet: wallet.address,
-            trader: wallet.displayName || wallet.address.slice(0,6) + '…' + wallet.address.slice(-4),
-            symbol: 'BTC',
-            direction,
-            size: Math.abs(signedSize),
-            entryPrice,
-            notionalUsd: notional,
-            unrealizedPnl: p.unrealizedPnl !== null && p.unrealizedPnl !== undefined && p.unrealizedPnl !== '' && Number.isFinite(Number(p.unrealizedPnl)) ? Number(p.unrealizedPnl) : null,
-            leverage: p.leverage && Number.isFinite(Number(p.leverage.value)) ? Number(p.leverage.value) : null,
-            entryTime: Number.isFinite(entryTime) && entryTime > 0 ? entryTime : null,
-            entryTimeSource: Number.isFinite(entryTime) && entryTime > 0 ? 'active observed trade cycle' : 'not available with confidence; entry fill not linked to active cycle',
-            source: 'Hyperliquid clearinghouseState',
-            observedAt: now
-          };
-        }).filter(Boolean);
-      } catch (error) {
-        return { __error: error.message };
-      }
-      })));
-    }
-    const flatResults = results.flat();
-    const failures = flatResults.filter(x => x && x.__error);
-    const successfulWallets = Math.max(0, wallets.length - failures.length);
-    const allPositions = flatResults.filter(x => x && !x.__error).sort((a,b) => b.notionalUsd - a.notionalUsd);
-    // If every upstream wallet query failed, preserve the last good snapshot.
-    // An outage must never be rendered as "no open positions".
-    if (wallets.length > 0 && failures.length === wallets.length) {
-      hyperliquidOpenPositionsCache = {
-        ...hyperliquidOpenPositionsCache,
-        stale: true,
-        error: failures[0]?.__error || 'Todas as consultas de carteiras falharam',
-        partial: false,
-        failedWallets: failures.length,
-        successfulWallets: 0,
-        monitoredWallets: wallets.length,
-        lastAttemptAt: new Date(now).toISOString(),
-        source: 'Hyperliquid public clearinghouseState · último snapshot válido preservado'
-      };
-      return hyperliquidOpenPositionsCache;
-    }
-    hyperliquidOpenPositionsCache = {
-      updatedAt: now,
-      positions: allPositions.slice(0,5),
-      allPositions,
-      stale: false,
-      error: failures.length ? failures[0].__error : null,
-      partial: failures.length > 0,
-      failedWallets: failures.length,
-      successfulWallets,
-      monitoredWallets: wallets.length,
-      lastAttemptAt: new Date(now).toISOString(),
-      source: 'Hyperliquid public clearinghouseState · monitored Trader Radar wallets'
-    };
-    return hyperliquidOpenPositionsCache;
-  })().finally(() => { hyperliquidOpenPositionsPromise = null; });
-  return hyperliquidOpenPositionsPromise;
-}
-app.get('/api/trader-radar/open-positions', async (req,res) => {
-  try {
-    const snapshot = await refreshHyperliquidOpenPositions();
-    res.set('Cache-Control','public, max-age=15, stale-while-revalidate=45').json({ ok: true, ...snapshot, positions: snapshot.positions || [], allPositions: snapshot.allPositions || snapshot.positions || [], note: 'Top 5 by current BTC notional among monitored wallets only; not a scan of all Hyperliquid accounts.' });
-  } catch (error) {
-    res.status(502).json({ ok: false, error: 'hyperliquid_open_positions_unavailable', message: error.message, positions: [] });
-  }
-});
-
-app.get('/api/trader-radar/status', (_req,res) => res.json(traderRadar.status()));
-app.get('/api/trader-radar/events', (req,res) => { const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 50)); const timestampOf = ev => { if (!ev) return NaN; const value = ev.timestamp ?? ev.executedAt ?? ev.time; const numeric = typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) ? Number(value) : Date.parse(String(value || '')); return Number.isFinite(numeric) && numeric > 0 ? (numeric < 1e12 ? numeric * 1000 : numeric) : NaN; }; const validEvents = traderRadar.events.filter(ev => Number.isFinite(timestampOf(ev)) && timestampOf(ev) > 0).sort((a,b) => timestampOf(b) - timestampOf(a)); const events = validEvents.slice(0,limit); res.set('Cache-Control','no-store').json({ events, count: events.length, totalStored: traderRadar.events.length, latestEventAt: events.length ? new Date(timestampOf(events[0])).toISOString() : null, oldestReturnedEventAt: events.length ? new Date(timestampOf(events[events.length-1])).toISOString() : null, note: 'Eventos observados ordenados por horário de execução decrescente; ausência de eventos recentes não significa posição zerada.' }); });
-app.get('/api/trader-radar/wallets', (_req,res) => res.json({ wallets: [...traderRadar.wallets.values()] }));
-app.get('/api/trader-radar/rankings', (_req,res) => { const traders = traderRadar.rankedTraders(); res.json({ traders, rankings: traders, criteria: { minimumClosedTrades: 20, minimumProfitFactor: 1.2, positiveRealizedPnl: true }, note: 'Ranking provisório baseado somente em fechamentos observados após o início do monitoramento; não representa o histórico completo da conta e ainda não normaliza drawdown/alavancagem.' }); });
-app.post('/api/admin/trader-radar/wallets', requireAdmin, (req,res) => { try { res.status(201).json({ ok: true, wallet: traderRadar.addWallet(req.body && req.body.address, req.body || {}) }); } catch (e) { res.status(400).json({ error: 'invalid_wallet', message: e.message }); } });
-app.delete('/api/admin/trader-radar/wallets/:address', requireAdmin, (req,res) => { if (!/^0x[a-fA-F0-9]{40}$/.test(req.params.address)) return res.status(400).json({ error: 'invalid_wallet' }); traderRadar.removeWallet(req.params.address); res.json({ ok: true }); });
-app.post('/api/admin/trader-radar/discover', requireAdmin, async (_req,res) => { try { res.json({ ok: true, candidates: await traderRadar.discoverCandidates(), status: traderRadar.status() }); } catch (e) { res.status(502).json({ error: 'leaderboard_unavailable', message: e.message }); } });
-
 const intervalMs = Math.max(5, Number(process.env.POLL_MINUTES || 15)) * 60 * 1000;
 let monitorBusy = false;
 async function safeMonitor() { if (monitorBusy) return; monitorBusy = true; try { await monitorOnce(); } catch (e) { console.error('Market monitor failed:', e.message); } finally { monitorBusy = false; } }
@@ -772,12 +605,10 @@ async function startServer() {
   console.log('Durable storage restore:', JSON.stringify(restore));
   signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
   pulseTransitionTracker = new PulseTransitionTracker({ dataDir: DATA_DIR, sendPush, allowedOrigins: pulseAllowedOrigins });
-  traderRadar = new TraderRadar({ dataDir: DATA_DIR, sendPush, wallets: (process.env.TRADER_RADAR_WALLETS || '').split(',').map(s => s.trim()).filter(Boolean), WebSocketImpl: require('ws'), logger: console });
   app.listen(Number(process.env.PORT || 8080), () => {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
     safeMonitor();
     setInterval(safeMonitor, intervalMs);
-    // Trader Radar/Hyperliquid runtime disabled: no leaderboard polling or WebSocket subscriptions.
   });
 }
 startServer().catch(error => { console.error('Backend startup failed:', error); process.exitCode = 1; });
