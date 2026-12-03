@@ -777,7 +777,7 @@ async function startServer() {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
     safeMonitor();
     setInterval(safeMonitor, intervalMs);
-    traderRadar.start();
+    // Trader Radar/Hyperliquid runtime disabled: no leaderboard polling or WebSocket subscriptions.
   });
 }
 startServer().catch(error => { console.error('Backend startup failed:', error); process.exitCode = 1; });
