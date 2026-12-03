@@ -70,7 +70,7 @@ class PulseTransitionTracker {
     fs.writeFileSync(temp, JSON.stringify(next));
     fs.renameSync(temp, this.file);
     this.state = next;
-    const persisted = await persistFile(this.file);
+    const persisted = await persistFile(this.file, { immediate: true });
 
     // The first observation seeds the official state; it is not a transition alert.
     if (!previous) return { ok: true, changed: false, seeded: true, currentState: normalized, persisted };

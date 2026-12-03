@@ -8,7 +8,7 @@ const path = require('path');
 const { TraderRadar } = require('./trader-radar');
 const { SignalObserver } = require('./signal-observer');
 const { getAnalysis: getEtfFlowAnalysis } = require('./etf-flow');
-const { persistFile, restoreFiles, status: persistentStorageStatus, isConfigured } = require('./durable-storage');
+const { persistFile, restoreFiles, status: persistentStorageStatus, checkConnection: checkStorageConnection, isConfigured } = require('./durable-storage');
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -22,7 +22,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
 function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2)); persistFile(file).catch(() => {}); }
 function subscriptions() { return readJson(SUBS_FILE, []); }
-async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); return await persistFile(SUBS_FILE); }
+async function saveSubscriptions(value) { fs.writeFileSync(SUBS_FILE, JSON.stringify(value, null, 2)); const ok = await persistFile(SUBS_FILE, { immediate: true }); if (!ok) pushReady = false; else pushReady = Boolean(vapidCredentialsValid && persistentStorageStatus().persistenceEnabled); return ok; }
 const publicKey = process.env.VAPID_PUBLIC_KEY || '';
 const privateKey = process.env.VAPID_PRIVATE_KEY || '';
 const subject = process.env.VAPID_SUBJECT || '';
@@ -52,7 +52,7 @@ function requireAdmin(req, res, next) {
 }
 function validSubscription(s) { return s && s.endpoint && s.keys && s.keys.p256dh && s.keys.auth; }
 async function sendPush(payload) {
-  if (!pushReady) return { sent: 0, failed: 0, skipped: 'VAPID_NOT_CONFIGURED' };
+  if (!pushReady || !persistentStorageStatus().persistenceEnabled) return { sent: 0, failed: 0, skipped: 'PUSH_STORAGE_NOT_READY' };
   const all = subscriptions(); let sent = 0, failed = 0; const keep = [];
   for (const sub of all) {
     try { await webpush.sendNotification(sub, JSON.stringify(payload), { TTL: 300 }); sent++; keep.push(sub); }
@@ -515,11 +515,14 @@ app.get('/api/crypto-news', async (req,res) => {
 
 app.get('/health', (_req,res) => {
   const radar = traderRadar.status();
+  const storage = persistentStorageStatus();
+  persistentStorageConfigured = Boolean(storage.configured && storage.persistenceEnabled);
+  pushReady = Boolean(vapidCredentialsValid && persistentStorageConfigured);
   const pushRequirementsMissing = [];
   if (!publicKey || !privateKey || publicKey.startsWith('REPLACE_') || privateKey.startsWith('REPLACE_')) pushRequirementsMissing.push('VAPID_KEYS');
   if (!subjectConfigured) pushRequirementsMissing.push('VAPID_SUBJECT');
   if (!persistentStorageConfigured) pushRequirementsMissing.push('PERSISTENT_STORAGE');
-  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: persistentStorageStatus(), pulseNotifications: pulseTransitionTracker.status(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
+  res.json({ ok: true, service: 'BTC Cycle Desk Push', pushReady, pushRequirementsMissing, persistentStorageConfigured, subscribers: subscriptions().length, pollingMinutes: Math.max(5, Number(process.env.POLL_MINUTES || 15)), officialMarketEngineIntegrated: false, officialSignalObserverIntegrated: true, officialMarketTimeframe: '3d', aiObserver: signalObserver.status(), legacyMarketEngineTimeframe: '1d', marketSignalAlertsEnabled: false, marketSignalAlertNote: 'Public market-signal endpoint is blocked until backend and dashboard use the same official 3-day engine.', persistentStorage: storage, pulseNotifications: pulseTransitionTracker.status(), traderRadar: { running: radar.running, source: radar.source, watchedWallets: radar.watchedWallets, connectedWallets: radar.connectedWallets, eventCount: radar.eventCount, rankedEligible: radar.rankedEligible, lastDiscoveryAt: radar.lastDiscoveryAt, lastError: radar.lastError } });
 });
 app.post('/api/ai/observer/snapshot', observerRateLimit, (req,res) => {
   const origin = req.get('origin') || '';
@@ -553,7 +556,7 @@ function pulseOriginGuard(req, res, next) {
   next();
 }
 
-app.get('/api/push/public-key', (_req,res) => { if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
+app.get('/api/push/public-key', (_req,res) => { pushReady = Boolean(vapidCredentialsValid && persistentStorageStatus().persistenceEnabled); if (!pushReady) return res.status(503).json({ error: 'PUSH_NOT_READY', message: 'Configure valid VAPID credentials, a real VAPID subject, and healthy persistent storage before enabling Web Push.' }); res.json({ publicKey }); });
 app.post('/api/push/subscribe', async (req,res) => {
   // Never claim a device is registered when the server cannot actually deliver Web Push.
   if (!pushReady) return res.status(503).json({ error: 'push_not_ready', message: 'Configure valid VAPID credentials, a real VAPID subject, and persistent storage before enabling Web Push.' });
@@ -777,6 +780,11 @@ async function startServer() {
     safeMonitor();
     setInterval(safeMonitor, intervalMs);
     traderRadar.start();
+    setInterval(async () => {
+      const healthy = await checkStorageConnection();
+      persistentStorageConfigured = Boolean(healthy);
+      pushReady = Boolean(vapidCredentialsValid && healthy);
+    }, 60000).unref?.();
   });
 }
 startServer().catch(error => { console.error('Backend startup failed:', error); process.exitCode = 1; });
