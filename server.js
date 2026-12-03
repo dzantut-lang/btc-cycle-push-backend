@@ -274,7 +274,7 @@ let supplyPressureCache = { fetchedAt: 0, data: [], source: 'Explore21' };
 let supplyPressurePending = null;
 app.get('/api/supply-pressure', async (req,res) => {
   const now=Date.now();
-  if(supplyPressureCache.data.length&&now-supplyPressureCache.fetchedAt<24*60*60*1000&&String(req.query.refresh||'')!=='1')
+  if(supplyPressureCache.data.length&&now-supplyPressureCache.fetchedAt<24*60*60*1000)
     return res.set('Cache-Control','public, max-age=86400, stale-while-revalidate=86400').json({ok:true,...supplyPressureCache,stale:false,cache:'fresh'});
   if(supplyPressurePending){
     try{return res.set('Cache-Control','no-store').json(await supplyPressurePending);}
