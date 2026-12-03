@@ -654,9 +654,9 @@ app.get('/api/trader-radar/candles', async (req,res) => {
 // This is deliberately limited to the Trader Radar's tracked wallets, not every Hyperliquid account.
 let hyperliquidOpenPositionsCache = { updatedAt: 0, positions: [], error: null };
 let hyperliquidOpenPositionsPromise = null;
-async function refreshHyperliquidOpenPositions(force = false) {
+async function refreshHyperliquidOpenPositions() {
   const now = Date.now();
-  if (!force && now - hyperliquidOpenPositionsCache.updatedAt < 60000) return hyperliquidOpenPositionsCache;
+  if (now - hyperliquidOpenPositionsCache.updatedAt < 60000) return hyperliquidOpenPositionsCache;
   if (hyperliquidOpenPositionsPromise) return hyperliquidOpenPositionsPromise;
   hyperliquidOpenPositionsPromise = (async () => {
     const wallets = [...traderRadar.wallets.values()].filter(w => /^0x[a-f0-9]{40}$/i.test(String(w.address || ''))).sort((a,b) => (Number(b.accountValue) || 0) - (Number(a.accountValue) || 0)).slice(0, 50);
@@ -746,7 +746,7 @@ async function refreshHyperliquidOpenPositions(force = false) {
 }
 app.get('/api/trader-radar/open-positions', async (req,res) => {
   try {
-    const snapshot = await refreshHyperliquidOpenPositions(String(req.query.refresh || '') === '1');
+    const snapshot = await refreshHyperliquidOpenPositions();
     res.set('Cache-Control','public, max-age=15, stale-while-revalidate=45').json({ ok: true, ...snapshot, positions: snapshot.positions || [], allPositions: snapshot.allPositions || snapshot.positions || [], note: 'Top 5 by current BTC notional among monitored wallets only; not a scan of all Hyperliquid accounts.' });
   } catch (error) {
     res.status(502).json({ ok: false, error: 'hyperliquid_open_positions_unavailable', message: error.message, positions: [] });
