@@ -31,18 +31,20 @@ function nextDueDate(now = new Date()) {
   return values.year + '-' + values.month + '-' + values.day + ' 12:00:00';
 }
 
-function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, displayName, cpfCnpj, phone, postalCode, address, addressNumber, province, now }) {
+function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, backendUrl, email, displayName, cpfCnpj, phone, postalCode, address, addressNumber, province, now }) {
   const safeBase = String(baseUrl || 'https://www.bitcoinci.com.br').replace(/\/+$/, '');
   const returnUrl = String(checkoutUrl || safeBase + '/').replace(/\/+$/, '');
+  const statusBase = String(backendUrl || 'https://btc-cycle-push-backend.onrender.com').replace(/\/+$/, '');
+  const orderQuery = '?orderId=' + encodeURIComponent(orderId);
   return {
     billingTypes: ['CREDIT_CARD'],
     chargeTypes: ['RECURRENT'],
     minutesToExpire: CHECKOUT_MINUTES,
     externalReference: orderId,
     callback: {
-      cancelUrl: returnUrl + '?assinatura=cancelada',
-      expiredUrl: returnUrl + '?assinatura=expirada',
-      successUrl: returnUrl + '?assinatura=aguardando-confirmacao'
+      cancelUrl: statusBase + '/api/billing/return' + orderQuery + '&result=cancelada',
+      expiredUrl: statusBase + '/api/billing/return' + orderQuery + '&result=expirada',
+      successUrl: statusBase + '/api/billing/return' + orderQuery + '&result=sucesso'
     },
     items: [{
       name: 'BTC Cycle Intelligence Mensal',
@@ -396,6 +398,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         price,
         baseUrl: process.env.BTC_CYCLE_PUBLIC_URL,
         checkoutUrl: process.env.BTC_CYCLE_CHECKOUT_URL,
+        backendUrl: process.env.BTC_CYCLE_BACKEND_URL,
         email,
         displayName,
         cpfCnpj,
@@ -439,6 +442,54 @@ function registerAsaasBillingRoutes(app, options = {}) {
       logger.error('Asaas checkout creation failed:', error.message, JSON.stringify(error.details || {}));
       res.status(502).json({ error: 'checkout_creation_failed', message: 'Não foi possível iniciar o checkout. Tente novamente.' });
     }
+  });
+
+  app.get('/api/billing/public-status', (req, res) => {
+    const orderId = String(req.query.orderId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(orderId)) return res.status(400).json({ error: 'invalid_order_id' });
+    const order = orders().find(item => item.orderId === orderId);
+    if (!order) return res.status(404).json({ error: 'order_not_found' });
+    res.set('Cache-Control', 'no-store').json({
+      ok: true,
+      status: order.status,
+      paid: Boolean(order.paidAt),
+      hasAccess: Boolean(order.status === 'ACTIVE' && !order.accessReviewRequired && order.provisioningStatus === 'ACTIVE'),
+      provisioningStatus: order.provisioningStatus || 'PENDING',
+      message: order.status === 'ACTIVE' && order.provisioningStatus === 'ACTIVE'
+        ? 'Pagamento confirmado e acesso ativado.'
+        : order.paidAt
+          ? 'Pagamento recebido. Estamos confirmando a ativação do acesso.'
+          : 'Aguardando confirmação do pagamento pelo Asaas.'
+    });
+  });
+
+  app.get('/api/billing/return', (req, res) => {
+    const orderId = String(req.query.orderId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(orderId)) return res.status(400).send('Pedido inválido.');
+    res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assinatura | BTC Cycle Intelligence</title>
+<style>
+body{margin:0;background:#07111f;color:#eef4ff;font:16px system-ui,sans-serif;display:grid;min-height:100vh;place-items:center}
+main{width:min(90%,520px);box-sizing:border-box;background:#101e30;border:1px solid #26384d;border-radius:22px;padding:28px;text-align:center}
+h1{font-size:25px}p{color:#bac8d8;line-height:1.6} .mark{font-size:44px;color:#e8c36e}
+a{color:#f2d48c}small{color:#91a4b8}
+</style><main><div class="mark">₿</div><h1 id="title">Recebemos seu retorno</h1><p id="message">Consultando a confirmação do Asaas e a ativação da sua conta...</p><p><small>BTC Cycle Intelligence</small></p><p><a href="https://www.bitcoinci.com.br/">Voltar ao site</a></p></main>
+<script>
+const orderId=${JSON.stringify(orderId)};
+async function check(){
+ try{
+  const response=await fetch('/api/billing/public-status?orderId='+encodeURIComponent(orderId),{cache:'no-store'});
+  const data=await response.json();
+  if(!response.ok) throw new Error('Não foi possível consultar o pedido.');
+  const title=document.getElementById('title'), message=document.getElementById('message');
+  if(data.hasAccess){title.textContent='Assinatura ativada!';message.textContent=data.message;return;}
+  title.textContent=data.paid?'Pagamento confirmado':'Pedido em processamento';
+  message.textContent=data.message;
+ }catch(e){document.getElementById('message').textContent=e.message;}
+}
+check();setInterval(check,5000);
+</script></html>`);
   });
 
   app.get('/api/billing/status', async (req, res) => {
