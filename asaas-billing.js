@@ -257,6 +257,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         }
 
         const reserved = currentOrders.filter(item =>
+          Boolean(item.paidAt) ||
           item.status === 'PAID_AWAITING_OWNER_APPROVAL' ||
           item.status === 'PENDING_OWNER_APPROVAL' ||
           item.status === 'ACTIVE' ||
@@ -390,7 +391,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
     const all = orders().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     res.set('Cache-Control', 'no-store').json({
       count: all.length,
-      paid: all.filter(item => ['PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status)).length,
+      paid: all.filter(item => Boolean(item.paidAt)).length,
       orders: all.map(({ orderId, memberId, email, price, tier, status, createdAt, paidAt, subscriptionId, lastPaymentStatus, accessReviewRequired }) => ({
         orderId, memberId, email, price, tier, status, createdAt, paidAt: paidAt || null,
         subscriptionId: subscriptionId || null,
