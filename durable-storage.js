@@ -12,7 +12,9 @@ const FILES = [
   'trader-radar-events.json',
   'trader-radar-seen.json',
   'trader-radar-wallets.json',
-  'trader-radar-state.json'
+  'trader-radar-state.json',
+  'billing-orders.json',
+  'billing-events.json'
 ];
 
 let lastWriteAt = null;
