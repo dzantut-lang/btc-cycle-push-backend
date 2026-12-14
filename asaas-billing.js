@@ -57,7 +57,7 @@ function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, backendUrl
       nextDueDate: nextDueDate(now)
     },
     customerData: {
-      name: String(displayName || email).slice(0, 100),
+      name: String(displayName || email).trim().slice(0, 30),
       email: String(email).toLowerCase(),
       cpfCnpj,
       phone,
@@ -462,6 +462,15 @@ function registerAsaasBillingRoutes(app, options = {}) {
       }
     } catch (error) {
       logger.error('Asaas checkout creation failed:', error.message, JSON.stringify(error.details || {}));
+      const descriptions = (error.details && Array.isArray(error.details.errors) ? error.details.errors : []).map(item => String(item.description || ''));
+      const invalidCpf = descriptions.some(item => /cpfCnpj.*inválid|cpf.*inválid/i.test(item));
+      const invalidName = descriptions.some(item => /campo name.*30 caracteres/i.test(item));
+      if (invalidCpf) {
+        return res.status(400).json({ error: 'valid_cpf_cnpj_required', message: 'O CPF ou CNPJ informado não foi aceito. Confira os números e tente novamente.' });
+      }
+      if (invalidName) {
+        return res.status(400).json({ error: 'valid_name_required', message: 'Informe o nome do titular com até 30 caracteres.' });
+      }
       res.status(502).json({ error: 'checkout_creation_failed', message: 'Não foi possível iniciar o checkout. Tente novamente.' });
     }
   });
