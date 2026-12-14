@@ -40,7 +40,7 @@ test('checkout paid event marks the order for owner approval', () => {
     checkout: { id: 'checkout-1', status: 'PAID' }
   });
   assert.equal(result.matched, true);
-  assert.equal(orders[0].status, 'PAID_AWAITING_OWNER_APPROVAL');
+  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
   assert.equal(orders[0].accessReviewRequired, true);
 });
 
