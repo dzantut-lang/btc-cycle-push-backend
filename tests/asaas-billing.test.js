@@ -40,7 +40,7 @@ test('checkout paid event marks the order for owner approval', () => {
     checkout: { id: 'checkout-1', status: 'PAID' }
   });
   assert.equal(result.matched, true);
-  assert.equal(orders[0].status, 'PAID_AWAITING_OWNER_APPROVAL');
+  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
   assert.equal(orders[0].accessReviewRequired, true);
 });
 
@@ -60,4 +60,23 @@ test('webhook token comparison is timing-safe and rejects mismatches', () => {
   assert.equal(safeEqual('a-secure-token', 'a-secure-token'), true);
   assert.equal(safeEqual('a-secure-token', 'another-token'), false);
   assert.equal(safeEqual('', ''), false);
+});
+
+
+test('subscription-created event links the paid order through the Asaas customer ID', () => {
+  const orders = [{
+    orderId: 'order-456',
+    checkoutId: 'checkout-2',
+    status: 'PAID_AWAITING_REGISTRATION',
+    customerId: 'cus-2',
+    paidAt: '2026-12-13T12:00:00.000Z'
+  }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-3',
+    event: 'SUBSCRIPTION_CREATED',
+    subscription: { id: 'sub-2', customer: 'cus-2', status: 'ACTIVE' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].subscriptionId, 'sub-2');
+  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
 });

@@ -95,17 +95,17 @@ function applyAsaasEvent(orders, payload) {
   order.updatedAt = now;
 
   if (event === 'CHECKOUT_PAID') {
-    order.status = 'PAID_AWAITING_OWNER_APPROVAL';
+    order.status = 'PAID_AWAITING_REGISTRATION';
     order.paidAt = now;
     order.accessReviewRequired = true;
   } else if (event === 'CHECKOUT_CANCELED' || event === 'CHECKOUT_EXPIRED') {
-    if (order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+    if (order.status !== 'PAID_AWAITING_REGISTRATION' && order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
       order.status = event === 'CHECKOUT_EXPIRED' ? 'EXPIRED' : 'CANCELED';
     }
   } else if (event === 'SUBSCRIPTION_CREATED') {
     order.subscriptionId = subscription && subscription.id || order.subscriptionId;
     order.subscriptionStatus = subscription && subscription.status || 'ACTIVE';
-    if (order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+    if (order.status !== 'PAID_AWAITING_REGISTRATION' && order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
       order.status = 'PENDING_PAYMENT';
     }
   } else if (event === 'SUBSCRIPTION_INACTIVATED' || event === 'SUBSCRIPTION_DELETED') {
@@ -118,7 +118,7 @@ function applyAsaasEvent(orders, payload) {
     order.lastPaymentStatus = event;
     order.lastPaymentAt = now;
     order.lastPaymentId = payment && payment.id || order.lastPaymentId;
-    if (order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
+    if (order.status === 'PAID_AWAITING_REGISTRATION' || order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
       order.accessReviewRequired = true;
     } else if (order.status !== 'PENDING_OWNER_APPROVAL') {
       order.status = 'ACTIVE';
@@ -152,6 +152,13 @@ function registerAsaasBillingRoutes(app, options = {}) {
 
   let writeQueue = Promise.resolve();
   let checkoutQueue = Promise.resolve();
+  const checkoutAttempts = new Map();
+  const allowedCheckoutOrigins = [
+    ...String(process.env.ALLOWED_ORIGIN || '').split(',').map(value => value.trim()).filter(Boolean),
+    process.env.BTC_CYCLE_PUBLIC_URL || '',
+    'https://bitcoinci.com.br',
+    'https://www.bitcoinci.com.br'
+  ].filter(Boolean);
   async function withCheckoutLock(work) {
     const previous = checkoutQueue;
     let release;
@@ -182,6 +189,32 @@ function registerAsaasBillingRoutes(app, options = {}) {
   function configured() {
     return Boolean(process.env.ASAAS_API_KEY && process.env.ASAAS_WEBHOOK_TOKEN &&
       String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32);
+  }
+  function getCheckoutIdentity(req) {
+    const origin = String(req.get('origin') || '');
+    if (!origin || !allowedCheckoutOrigins.includes(origin)) {
+      return { error: 'origin_not_allowed', status: 403 };
+    }
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const previous = checkoutAttempts.get(key) || { start: now, count: 0 };
+    if (now - previous.start > 10 * 60 * 1000) {
+      previous.start = now;
+      previous.count = 0;
+    }
+    previous.count++;
+    checkoutAttempts.set(key, previous);
+    if (previous.count > 6) return { error: 'checkout_rate_limited', status: 429 };
+
+    const email = String(req.body && req.body.email || '').trim().toLowerCase();
+    const displayName = String(req.body && req.body.name || '').trim().replace(/\s+/g, ' ');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return { error: 'valid_email_required', status: 400 };
+    }
+    if (displayName.length < 2 || displayName.length > 100) {
+      return { error: 'valid_name_required', status: 400 };
+    }
+    return { email, displayName };
   }
   async function getAuthenticatedMember(req) {
     const authorization = String(req.get('authorization') || '');
@@ -236,14 +269,14 @@ function registerAsaasBillingRoutes(app, options = {}) {
   app.post('/api/billing/checkout', async (req, res) => {
     if (!configured()) return res.status(503).json({ error: 'billing_not_configured' });
     try {
-      const identity = await getAuthenticatedMember(req);
+      const identity = getCheckoutIdentity(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
-      const member = identity.member;
+      const { email, displayName } = identity;
       const reservation = await withCheckoutLock(async () => {
         const currentOrders = orders();
         const existing = currentOrders.find(item =>
-          item.memberId === member.id &&
-          ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
+          item.email === email &&
+          ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
           (item.status !== 'CREATING' && item.status !== 'PENDING_PAYMENT' || Date.parse(item.expiresAt || '') > Date.now())
         );
         if (existing && existing.checkoutUrl && ['CREATING', 'PENDING_PAYMENT'].includes(existing.status)) {
@@ -252,15 +285,13 @@ function registerAsaasBillingRoutes(app, options = {}) {
         if (existing && existing.status === 'CREATING') {
           return { kind: 'in_progress' };
         }
-        if (existing && ['PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(existing.status)) {
+        if (existing) {
           return { kind: 'already_registered', status: existing.status };
         }
 
         const reserved = currentOrders.filter(item =>
           Boolean(item.paidAt) ||
-          item.status === 'PAID_AWAITING_OWNER_APPROVAL' ||
-          item.status === 'PENDING_OWNER_APPROVAL' ||
-          item.status === 'ACTIVE' ||
+          ['PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
           (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > Date.now())
         ).length;
         const price = priceForPosition(reserved + 1);
@@ -268,8 +299,9 @@ function registerAsaasBillingRoutes(app, options = {}) {
         const now = new Date();
         const order = {
           orderId,
-          memberId: member.id,
-          email: String(member.loginEmail).toLowerCase(),
+          memberId: null,
+          email,
+          displayName,
           price,
           currency: 'BRL',
           cycle: 'MONTHLY',
@@ -299,14 +331,14 @@ function registerAsaasBillingRoutes(app, options = {}) {
         return res.status(409).json({ error: 'subscription_already_registered', status: reservation.status });
       }
       const { order, price, reserved } = reservation;
-      const name = [member.contact && member.contact.firstName, member.contact && member.contact.lastName]
-        .filter(Boolean).join(' ').trim() || member.profile && member.profile.nickname || member.loginEmail;
+      const orderId = order.orderId;
+      const now = new Date(order.createdAt);
       const payload = buildCheckoutPayload({
         orderId,
         price,
         baseUrl: process.env.BTC_CYCLE_PUBLIC_URL,
-        email: member.loginEmail,
-        displayName: name,
+        email,
+        displayName,
         now
       });
       try {
@@ -348,7 +380,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
     try {
       const identity = await getAuthenticatedMember(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
-      const memberOrders = orders().filter(item => item.memberId === identity.member.id)
+      const memberOrders = orders().filter(item => item.email === String(identity.member.loginEmail).toLowerCase())
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       const latest = memberOrders[0] || null;
       res.set('Cache-Control', 'no-store').json({
