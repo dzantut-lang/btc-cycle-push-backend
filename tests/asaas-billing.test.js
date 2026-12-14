@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   priceForPosition,
+  selectEntitledOrder,
   buildCheckoutPayload,
   applyAsaasEvent,
   safeEqual
@@ -145,4 +146,43 @@ test('subscription creation starts a seven-day trial and creates the member befo
   assert.equal(result.matched, true);
   assert.equal(orders[0].subscriptionId, 'sub-trial');
   assert.equal(orders[0].status, 'PENDING_PAYMENT', 'trial activation is performed after member provisioning in the webhook handler');
+});
+
+test('an active subscription remains entitled when a newer duplicate checkout is pending', () => {
+  const active = {
+    orderId: 'paid-order',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    status: 'ACTIVE',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: false
+  };
+  const newerPending = {
+    orderId: 'duplicate-order',
+    createdAt: '2026-12-14T10:00:00.000Z',
+    status: 'PENDING_PAYMENT',
+    provisioningStatus: 'PENDING',
+    accessReviewRequired: true
+  };
+  assert.equal(selectEntitledOrder([newerPending, active]).orderId, 'paid-order');
+});
+
+test('a payment-review hold on the subscription itself does not grant access', () => {
+  const held = {
+    orderId: 'overdue-order',
+    status: 'PAYMENT_REVIEW_REQUIRED',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: true
+  };
+  assert.equal(selectEntitledOrder([held]), held);
+});
+
+test('an expired trial is not selected as entitled', () => {
+  const expired = {
+    orderId: 'expired-trial',
+    status: 'TRIALING',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: false,
+    trialEndsAt: '2026-12-13T00:00:00.000Z'
+  };
+  assert.equal(selectEntitledOrder([expired], Date.parse('2026-12-14T00:00:00.000Z')), expired);
 });
