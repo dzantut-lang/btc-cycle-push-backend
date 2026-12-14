@@ -45,7 +45,7 @@ function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, dis
       successUrl: returnUrl + '?assinatura=aguardando-confirmacao'
     },
     items: [{
-      name: 'BTC Cycle Intelligence — Assinatura mensal',
+      name: 'BTC Cycle Intelligence Mensal',
       description: 'Acesso mensal ao BTC Cycle Intelligence. Cobrança recorrente mensal.',
       quantity: 1,
       value: money(price)
