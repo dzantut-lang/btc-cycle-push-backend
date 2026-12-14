@@ -80,3 +80,21 @@ test('subscription-created event links the paid order through the Asaas customer
   assert.equal(orders[0].subscriptionId, 'sub-2');
   assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
 });
+
+test('a recovered recurring payment clears the access hold for an already provisioned member', () => {
+  const orders = [{
+    orderId: 'order-recovered',
+    subscriptionId: 'sub-recovered',
+    status: 'PAYMENT_REVIEW_REQUIRED',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: true
+  }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-recovered',
+    event: 'PAYMENT_CONFIRMED',
+    payment: { id: 'pay-recovered', subscription: 'sub-recovered', status: 'CONFIRMED' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].status, 'ACTIVE');
+  assert.equal(orders[0].accessReviewRequired, false);
+});
