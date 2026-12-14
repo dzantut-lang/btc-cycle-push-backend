@@ -8,6 +8,7 @@ const {
   isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
+  linkPendingOrderByCustomerEmail,
   safeEqual
 } = require('../asaas-billing');
 
@@ -235,4 +236,43 @@ test('payment events can map by a known Asaas customer when the subscription ref
   });
   assert.equal(result.matched, true);
   assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
+});
+
+
+test('new pending order links by email when the Asaas customer already belongs to an older subscription', () => {
+  const orders = [
+    { orderId: 'old-order', email: 'dzantut@gmail.com', customerId: 'cus-same-person', subscriptionId: 'sub-old', status: 'INACTIVE' },
+    { orderId: 'new-order', email: 'dzantut@gmail.com', customerId: null, subscriptionId: null, status: 'PENDING_PAYMENT' }
+  ];
+  const linked = linkPendingOrderByCustomerEmail(orders, 'cus-same-person', 'DZANTUT@gmail.com', 'sub-new');
+  assert.deepEqual(linked, { linked: true, orderId: 'new-order' });
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-new-subscription',
+    event: 'SUBSCRIPTION_CREATED',
+    subscription: { id: 'sub-new', customer: 'cus-same-person', status: 'ACTIVE' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.orderId, 'new-order');
+  assert.equal(orders[1].subscriptionId, 'sub-new');
+});
+
+test('customer email linking refuses ambiguous pending orders', () => {
+  const orders = [
+    { orderId: 'pending-a', email: 'buyer@example.com', status: 'PENDING_PAYMENT' },
+    { orderId: 'pending-b', email: 'buyer@example.com', status: 'PENDING_PAYMENT' }
+  ];
+  const linked = linkPendingOrderByCustomerEmail(orders, 'cus-ambiguous', 'buyer@example.com', 'sub-1');
+  assert.equal(linked.linked, false);
+  assert.equal(linked.reason, 'ambiguous_pending_orders');
+  assert.equal(orders.every(order => !order.customerId), true);
+});
+
+test('customer email linking never overwrites a different existing customer ID', () => {
+  const orders = [
+    { orderId: 'pending-other-customer', email: 'buyer@example.com', customerId: 'cus-other', status: 'PENDING_PAYMENT' }
+  ];
+  const linked = linkPendingOrderByCustomerEmail(orders, 'cus-incoming', 'buyer@example.com', 'sub-1');
+  assert.equal(linked.linked, false);
+  assert.equal(linked.reason, 'no_pending_order');
+  assert.equal(orders[0].customerId, 'cus-other');
 });
