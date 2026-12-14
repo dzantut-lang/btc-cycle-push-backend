@@ -19,6 +19,17 @@ function priceForPosition(position) {
   return position <= FIRST_TIER_LIMIT ? FIRST_TIER_PRICE : STANDARD_PRICE;
 }
 
+function selectEntitledOrder(memberOrders, now = Date.now()) {
+  return memberOrders.find(item =>
+    !item.accessReviewRequired &&
+    item.provisioningStatus === 'ACTIVE' &&
+    (
+      item.status === 'ACTIVE' ||
+      (item.status === 'TRIALING' && now < Date.parse(item.trialEndsAt || ''))
+    )
+  ) || memberOrders[0] || null;
+}
+
 function nextDueDate(now = new Date()) {
   const next = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -560,19 +571,7 @@ check();setInterval(check,5000);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
       const memberOrders = orders().filter(item => item.email === String(identity.member.loginEmail).trim().toLowerCase())
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      // A newer abandoned/duplicate checkout must not revoke an already active subscription.
-      // Prefer a currently entitled order; payment-review webhooks update that same order and
-      // therefore still suspend access immediately when the actual subscription is overdue.
-      const now = Date.now();
-      const entitled = memberOrders.find(item =>
-        !item.accessReviewRequired &&
-        item.provisioningStatus === 'ACTIVE' &&
-        (
-          item.status === 'ACTIVE' ||
-          (item.status === 'TRIALING' && now < Date.parse(item.trialEndsAt || ''))
-        )
-      );
-      const latest = entitled || memberOrders[0] || null;
+      const latest = selectEntitledOrder(memberOrders);
       res.set('Cache-Control', 'no-store').json({
         ok: true,
         status: latest && latest.status === 'TRIALING' && Date.now() >= Date.parse(latest.trialEndsAt || '') ? 'TRIAL_EXPIRED' : (latest ? latest.status : 'NO_SUBSCRIPTION'),
@@ -768,6 +767,7 @@ check();setInterval(check,5000);
 module.exports = {
   registerAsaasBillingRoutes,
   priceForPosition,
+  selectEntitledOrder,
   buildCheckoutPayload,
   applyAsaasEvent,
   safeEqual
