@@ -105,7 +105,7 @@ function applyAsaasEvent(orders, payload) {
   } else if (event === 'SUBSCRIPTION_CREATED') {
     order.subscriptionId = subscription && subscription.id || order.subscriptionId;
     order.subscriptionStatus = subscription && subscription.status || 'ACTIVE';
-    if (order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+    if (order.status !== 'PAID_AWAITING_REGISTRATION' && order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
       order.status = 'PENDING_PAYMENT';
     }
   } else if (event === 'SUBSCRIPTION_INACTIVATED' || event === 'SUBSCRIPTION_DELETED') {
@@ -207,8 +207,8 @@ function registerAsaasBillingRoutes(app, options = {}) {
     if (previous.count > 6) return { error: 'checkout_rate_limited', status: 429 };
 
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    const displayName = String(req.body && req.body.name || '').trim().replace(/\\s+/g, ' ');
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+    const displayName = String(req.body && req.body.name || '').trim().replace(/\s+/g, ' ');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return { error: 'valid_email_required', status: 400 };
     }
     if (displayName.length < 2 || displayName.length > 100) {
