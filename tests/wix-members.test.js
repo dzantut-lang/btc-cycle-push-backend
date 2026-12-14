@@ -50,7 +50,7 @@ test('paid subscriber is found or created, approved, and receives one password s
     if (url.endsWith('/members/v1/members/member-1/approve')) {
       return response(200, { member: { id: 'member-1', loginEmail: 'buyer@example.com', status: 'APPROVED' } });
     }
-    if (url.endsWith('/identity/members/v1/auth/members/send-set-password-email')) {
+    if (url.endsWith('/members/v1/auth/members/send-set-password-email')) {
       return response(200, { accepted: true });
     }
     throw new Error('Unexpected Wix URL: ' + url);
@@ -65,6 +65,6 @@ test('paid subscriber is found or created, approved, and receives one password s
   assert.ok(result.passwordEmailSentAt);
   assert.equal(calls.filter(call => call.url.endsWith('/members/v1/members')).length, 1);
   assert.equal(calls.filter(call => call.url.endsWith('/members/v1/members/member-1/approve')).length, 1);
-  assert.equal(calls.filter(call => call.url.endsWith('/identity/members/v1/auth/members/send-set-password-email')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/members/v1/auth/members/send-set-password-email')).length, 1);
   clearTokenCache();
 });
