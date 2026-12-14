@@ -1,0 +1,63 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  priceForPosition,
+  buildCheckoutPayload,
+  applyAsaasEvent,
+  safeEqual
+} = require('../asaas-billing');
+
+test('founding price applies only to first 30 positions', () => {
+  assert.equal(priceForPosition(1), 79.90);
+  assert.equal(priceForPosition(30), 79.90);
+  assert.equal(priceForPosition(31), 99.90);
+});
+
+test('recurring checkout payload uses server-controlled amount and monthly cycle', () => {
+  const payload = buildCheckoutPayload({
+    orderId: 'order-123',
+    price: 79.90,
+    baseUrl: 'https://www.bitcoinci.com.br',
+    email: 'buyer@example.com',
+    displayName: 'Buyer',
+    now: new Date('2026-12-13T12:00:00.000Z')
+  });
+  assert.deepEqual(payload.billingTypes, ['CREDIT_CARD']);
+  assert.deepEqual(payload.chargeTypes, ['RECURRENT']);
+  assert.equal(payload.items[0].value, 79.90);
+  assert.equal(payload.subscription.cycle, 'MONTHLY');
+  assert.equal(payload.externalReference, 'order-123');
+  assert.equal(payload.subscription.externalReference, 'order-123');
+});
+
+test('checkout paid event marks the order for owner approval', () => {
+  const orders = [{ orderId: 'order-123', checkoutId: 'checkout-1', status: 'PENDING_PAYMENT' }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-1',
+    event: 'CHECKOUT_PAID',
+    checkout: { id: 'checkout-1', status: 'PAID' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].status, 'PAID_AWAITING_OWNER_APPROVAL');
+  assert.equal(orders[0].accessReviewRequired, true);
+});
+
+test('subscription payment events map by subscription ID and flag overdue payments', () => {
+  const orders = [{ orderId: 'order-123', subscriptionId: 'sub-1', status: 'ACTIVE' }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-2',
+    event: 'PAYMENT_OVERDUE',
+    payment: { id: 'pay-1', subscription: 'sub-1', status: 'OVERDUE' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].status, 'PAYMENT_REVIEW_REQUIRED');
+  assert.equal(orders[0].lastPaymentStatus, 'PAYMENT_OVERDUE');
+});
+
+test('webhook token comparison is timing-safe and rejects mismatches', () => {
+  assert.equal(safeEqual('a-secure-token', 'a-secure-token'), true);
+  assert.equal(safeEqual('a-secure-token', 'another-token'), false);
+  assert.equal(safeEqual('', ''), false);
+});
