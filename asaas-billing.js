@@ -31,7 +31,7 @@ function nextDueDate(now = new Date()) {
   return values.year + '-' + values.month + '-' + values.day + ' 12:00:00';
 }
 
-function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, displayName, now }) {
+function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, displayName, cpfCnpj, phone, postalCode, address, addressNumber, province, now }) {
   const safeBase = String(baseUrl || 'https://www.bitcoinci.com.br').replace(/\/+$/, '');
   const returnUrl = String(checkoutUrl || safeBase + '/').replace(/\/+$/, '');
   return {
@@ -56,7 +56,13 @@ function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, dis
     },
     customerData: {
       name: String(displayName || email).slice(0, 100),
-      email: String(email).toLowerCase()
+      email: String(email).toLowerCase(),
+      cpfCnpj,
+      phone,
+      postalCode,
+      address,
+      addressNumber,
+      province
     }
   };
 }
@@ -225,13 +231,26 @@ function registerAsaasBillingRoutes(app, options = {}) {
 
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
     const displayName = String(req.body && req.body.name || '').trim().replace(/\s+/g, ' ');
+    const digits = value => String(value || '').replace(/\D/g, '');
+    const cpfCnpj = digits(req.body && req.body.cpfCnpj);
+    const phone = digits(req.body && req.body.phone);
+    const postalCode = digits(req.body && req.body.postalCode);
+    const address = String(req.body && req.body.address || '').trim().replace(/\s+/g, ' ');
+    const addressNumber = String(req.body && req.body.addressNumber || '').trim();
+    const province = String(req.body && req.body.province || '').trim().replace(/\s+/g, ' ');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return { error: 'valid_email_required', status: 400 };
     }
     if (displayName.length < 2 || displayName.length > 100) {
       return { error: 'valid_name_required', status: 400 };
     }
-    return { email, displayName };
+    if (![11, 14].includes(cpfCnpj.length)) return { error: 'valid_cpf_cnpj_required', status: 400 };
+    if (![10, 11].includes(phone.length)) return { error: 'valid_phone_required', status: 400 };
+    if (postalCode.length !== 8) return { error: 'valid_postal_code_required', status: 400 };
+    if (!address || address.length > 100) return { error: 'valid_address_required', status: 400 };
+    if (!addressNumber || addressNumber.length > 20) return { error: 'valid_address_number_required', status: 400 };
+    if (!province || province.length > 60) return { error: 'valid_province_required', status: 400 };
+    return { email, displayName, cpfCnpj, phone, postalCode, address, addressNumber, province };
   }
   async function getAuthenticatedMember(req) {
     const authorization = String(req.get('authorization') || '');
@@ -310,7 +329,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
     try {
       const identity = getCheckoutIdentity(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
-      const { email, displayName } = identity;
+      const { email, displayName, cpfCnpj, phone, postalCode, address, addressNumber, province } = identity;
       const reservation = await withCheckoutLock(async () => {
         const currentOrders = orders();
         const existing = currentOrders.find(item =>
@@ -379,6 +398,12 @@ function registerAsaasBillingRoutes(app, options = {}) {
         checkoutUrl: process.env.BTC_CYCLE_CHECKOUT_URL,
         email,
         displayName,
+        cpfCnpj,
+        phone,
+        postalCode,
+        address,
+        addressNumber,
+        province,
         now
       });
       try {
