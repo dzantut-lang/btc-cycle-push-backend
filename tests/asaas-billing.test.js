@@ -59,7 +59,7 @@ test('checkout callbacks return to an order-specific backend status page', () =>
   assert.equal(payload.callback.expiredUrl, 'https://btc-cycle-push-backend.onrender.com/api/billing/return?orderId=order-123&result=expirada');
 });
 
-test('checkout paid event marks the order for owner approval', () => {
+test('recurring checkout completion does not falsely confirm payment or grant access', () => {
   const orders = [{ orderId: 'order-123', checkoutId: 'checkout-1', status: 'PENDING_PAYMENT' }];
   const result = applyAsaasEvent(orders, {
     id: 'evt-1',
@@ -67,7 +67,9 @@ test('checkout paid event marks the order for owner approval', () => {
     checkout: { id: 'checkout-1', status: 'PAID' }
   });
   assert.equal(result.matched, true);
-  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
+  assert.equal(orders[0].status, 'PENDING_PAYMENT');
+  assert.equal(orders[0].paidAt, undefined);
+  assert.equal(orders[0].checkoutStatus, 'PAID');
   assert.equal(orders[0].accessReviewRequired, true);
 });
 
@@ -90,13 +92,12 @@ test('webhook token comparison is timing-safe and rejects mismatches', () => {
 });
 
 
-test('subscription-created event links the paid order through the Asaas customer ID', () => {
+test('subscription-created event links the pending order through the Asaas customer ID without confirming payment', () => {
   const orders = [{
     orderId: 'order-456',
     checkoutId: 'checkout-2',
-    status: 'PAID_AWAITING_REGISTRATION',
-    customerId: 'cus-2',
-    paidAt: '2026-12-13T12:00:00.000Z'
+    status: 'PENDING_PAYMENT',
+    customerId: 'cus-2'
   }];
   const result = applyAsaasEvent(orders, {
     id: 'evt-3',
@@ -105,7 +106,8 @@ test('subscription-created event links the paid order through the Asaas customer
   });
   assert.equal(result.matched, true);
   assert.equal(orders[0].subscriptionId, 'sub-2');
-  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
+  assert.equal(orders[0].status, 'PENDING_PAYMENT');
+  assert.equal(orders[0].paidAt, undefined);
 });
 
 test('a recovered recurring payment clears the access hold for an already provisioned member', () => {
@@ -123,5 +125,6 @@ test('a recovered recurring payment clears the access hold for an already provis
   });
   assert.equal(result.matched, true);
   assert.equal(orders[0].status, 'ACTIVE');
+  assert.equal(orders[0].paidAt !== undefined, true);
   assert.equal(orders[0].accessReviewRequired, false);
 });
