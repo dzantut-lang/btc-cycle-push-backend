@@ -186,9 +186,14 @@ function registerAsaasBillingRoutes(app, options = {}) {
       ? 'https://api.asaas.com'
       : 'https://api-sandbox.asaas.com';
   }
+  function storageHealthy() {
+    if (typeof options.storageStatus !== 'function') return true;
+    const state = options.storageStatus();
+    return Boolean(state && state.persistenceEnabled);
+  }
   function configured() {
     return Boolean(process.env.ASAAS_API_KEY && process.env.ASAAS_WEBHOOK_TOKEN &&
-      String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32);
+      String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32 && storageHealthy());
   }
   function getCheckoutIdentity(req) {
     const origin = String(req.get('origin') || '');
@@ -254,6 +259,13 @@ function registerAsaasBillingRoutes(app, options = {}) {
   }
 
   app.get('/api/billing/config', (_req, res) => {
+    const now = Date.now();
+    const reserved = orders().filter(item =>
+      Boolean(item.paidAt) ||
+      ['PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
+      (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > now)
+    ).length;
+    const slotsRemaining = Math.max(0, FIRST_TIER_LIMIT - reserved);
     res.set('Cache-Control', 'no-store').json({
       enabled: configured(),
       currency: 'BRL',
@@ -261,6 +273,8 @@ function registerAsaasBillingRoutes(app, options = {}) {
       paymentMethod: 'CREDIT_CARD',
       launchPrice: FIRST_TIER_PRICE,
       launchSlots: FIRST_TIER_LIMIT,
+      slotsRemaining,
+      currentPrice: slotsRemaining > 0 ? FIRST_TIER_PRICE : STANDARD_PRICE,
       standardPrice: STANDARD_PRICE,
       bonus: 'E-book Bitcoin para as 30 primeiras assinaturas'
     });
