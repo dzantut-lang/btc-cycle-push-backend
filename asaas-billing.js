@@ -20,20 +20,28 @@ function priceForPosition(position) {
 
 function nextDueDate(now = new Date()) {
   const next = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  return next.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(next);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return values.year + '-' + values.month + '-' + values.day + ' 12:00:00';
 }
 
-function buildCheckoutPayload({ orderId, price, baseUrl, email, displayName, now }) {
+function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, email, displayName, now }) {
   const safeBase = String(baseUrl || 'https://www.bitcoinci.com.br').replace(/\/+$/, '');
+  const returnUrl = String(checkoutUrl || safeBase + '/').replace(/\/+$/, '');
   return {
     billingTypes: ['CREDIT_CARD'],
     chargeTypes: ['RECURRENT'],
     minutesToExpire: CHECKOUT_MINUTES,
     externalReference: orderId,
     callback: {
-      cancelUrl: safeBase + '/?assinatura=cancelada',
-      expiredUrl: safeBase + '/?assinatura=expirada',
-      successUrl: safeBase + '/?assinatura=aguardando-confirmacao'
+      cancelUrl: returnUrl + '?assinatura=cancelada',
+      expiredUrl: returnUrl + '?assinatura=expirada',
+      successUrl: returnUrl + '?assinatura=aguardando-confirmacao'
     },
     items: [{
       name: 'BTC Cycle Intelligence — Assinatura mensal',
@@ -43,8 +51,7 @@ function buildCheckoutPayload({ orderId, price, baseUrl, email, displayName, now
     }],
     subscription: {
       cycle: 'MONTHLY',
-      nextDueDate: nextDueDate(now),
-      externalReference: orderId
+      nextDueDate: nextDueDate(now)
     },
     customerData: {
       name: String(displayName || email).slice(0, 100),
@@ -351,6 +358,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         orderId,
         price,
         baseUrl: process.env.BTC_CYCLE_PUBLIC_URL,
+        checkoutUrl: process.env.BTC_CYCLE_CHECKOUT_URL,
         email,
         displayName,
         now
