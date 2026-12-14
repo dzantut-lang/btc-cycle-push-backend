@@ -751,93 +751,110 @@ check();setInterval(check,5000);
 
   app.post('/api/admin/billing/reconcile', requireAdmin, async (req, res) => {
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'valid_email_required' });
     }
     try {
       const customerResult = await asaasGet('/v3/customers?email=' + encodeURIComponent(email));
       const customers = Array.isArray(customerResult.data) ? customerResult.data : [];
-      const customer = customers.find(item => String(item.email || '').trim().toLowerCase() === email);
-      if (!customer) return res.status(404).json({ ok: false, stage: 'customer', message: 'Cliente não encontrado na conta Asaas configurada.' });
-
-      const subscriptionResult = await asaasGet('/v3/subscriptions?customer=' + encodeURIComponent(customer.id));
-      const subscriptions = Array.isArray(subscriptionResult.data) ? subscriptionResult.data : [];
-      const candidates = [];
-      for (const subscription of subscriptions) {
-        const paymentResult = await asaasGet('/v3/payments?subscription=' + encodeURIComponent(subscription.id));
-        const payments = Array.isArray(paymentResult.data) ? paymentResult.data : [];
-        const validPayments = payments.filter(payment =>
-          ['CONFIRMED', 'RECEIVED'].includes(String(payment.status || '').toUpperCase()) &&
-          money(payment.value) === 79.90
-        );
-        candidates.push({ subscription, validPayments });
-      }
-      const confirmed = candidates.flatMap(item => item.validPayments.map(payment => ({
-        subscription: item.subscription,
-        payment
-      })));
-      if (!confirmed.length) {
-        return res.status(404).json({
-          ok: false,
-          stage: 'payment',
-          customerId: customer.id,
-          subscriptionsFound: subscriptions.length,
-          message: 'Nenhuma cobrança de R$ 79,90 com status CONFIRMED ou RECEIVED foi encontrada nas assinaturas deste cliente.'
+      const customerMatches = customers.filter(item => String(item.email || '').trim().toLowerCase() === email);
+      if (customerMatches.length !== 1) {
+        return res.status(customerMatches.length ? 409 : 404).json({
+          ok: false, stage: 'customer', matches: customerMatches.length,
+          message: customerMatches.length ? 'Mais de um cliente Asaas usa este e-mail. Nenhuma conta foi ativada.' : 'Cliente não encontrado na conta Asaas configurada.'
         });
       }
+      const customer = customerMatches[0];
+      const subscriptionResult = await asaasGet('/v3/subscriptions?customer=' + encodeURIComponent(customer.id));
+      const subscriptions = Array.isArray(subscriptionResult.data) ? subscriptionResult.data : [];
       const currentOrders = orders();
       const matchingOrders = currentOrders.filter(item => String(item.email || '').trim().toLowerCase() === email);
       if (matchingOrders.length !== 1) {
         return res.status(409).json({
-          ok: false,
-          stage: 'order_match',
-          customerId: customer.id,
-          confirmedPayments: confirmed.map(item => ({
-            paymentId: item.payment.id,
-            paymentStatus: item.payment.status,
-            value: item.payment.value,
-            subscriptionId: item.subscription.id
-          })),
-          matchingOrders: matchingOrders.length,
-          message: 'Pagamento confirmado localizado, mas não existe exatamente um pedido correspondente ao e-mail. Nenhuma conta foi ativada.'
+          ok: false, stage: 'order_match', customerId: customer.id,
+          subscriptionsFound: subscriptions.length, matchingOrders: matchingOrders.length,
+          message: 'Não existe exatamente um pedido correspondente a este e-mail. Nenhuma conta foi ativada.'
         });
       }
       const order = matchingOrders[0];
-      const selected = confirmed.find(item =>
-        !order.subscriptionId || order.subscriptionId === item.subscription.id
-      );
-      if (!selected) {
-        return res.status(409).json({
-          ok: false,
-          stage: 'subscription_match',
-          orderId: order.orderId,
-          message: 'O pedido existente não corresponde à assinatura localizada. Nenhuma conta foi ativada.'
+      const candidates = [];
+      for (const subscription of subscriptions) {
+        const paymentResult = await asaasGet('/v3/payments?subscription=' + encodeURIComponent(subscription.id));
+        const payments = Array.isArray(paymentResult.data) ? paymentResult.data : [];
+        const settledPayments = payments.filter(payment =>
+          ['CONFIRMED', 'RECEIVED'].includes(String(payment.status || '').toUpperCase()) &&
+          money(payment.value) === money(order.price)
+        );
+        const todaySaoPaulo = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date());
+        const nextDueDate = String(subscription.nextDueDate || '');
+        const validTrial = String(subscription.status || '').toUpperCase() === 'ACTIVE' &&
+          /^\\d{4}-\\d{2}-\\d{2}$/.test(nextDueDate) &&
+          nextDueDate > todaySaoPaulo &&
+          payments.every(payment => ['PENDING', 'AWAITING_RISK_ANALYSIS'].includes(String(payment.status || '').toUpperCase()));
+        if (settledPayments.length || validTrial) {
+          candidates.push({ subscription, settledPayments, validTrial });
+        }
+      }
+      if (candidates.length !== 1) {
+        return res.status(candidates.length ? 409 : 404).json({
+          ok: false, stage: 'subscription_match', customerId: customer.id,
+          eligibleSubscriptions: candidates.length, subscriptionsFound: subscriptions.length,
+          message: candidates.length
+            ? 'Mais de uma assinatura elegível foi localizada. Nenhuma conta foi ativada.'
+            : 'Nenhuma assinatura ativa com próxima cobrança futura ou pagamento confirmado foi encontrada. Nenhuma conta foi ativada.'
         });
       }
+      const selected = candidates[0];
+      if (order.subscriptionId && order.subscriptionId !== selected.subscription.id) {
+        return res.status(409).json({
+          ok: false, stage: 'subscription_conflict', orderId: order.orderId,
+          message: 'O pedido já está vinculado a outra assinatura. Nenhuma conta foi ativada.'
+        });
+      }
+      const settled = selected.settledPayments
+        .sort((a, b) => String(a.confirmedDate || a.paymentDate || '').localeCompare(String(b.confirmedDate || b.paymentDate || '')))
+        .at(-1);
       order.customerId = customer.id;
       order.subscriptionId = selected.subscription.id;
-      order.lastPaymentId = selected.payment.id;
-      order.lastPaymentStatus = selected.payment.status;
-      order.lastPaymentAt = selected.payment.confirmedDate || selected.payment.clientPaymentDate || selected.payment.paymentDate || new Date().toISOString();
-      order.paidAt = order.paidAt || order.lastPaymentAt;
       order.subscriptionStatus = selected.subscription.status || order.subscriptionStatus;
+      if (settled) {
+        order.lastPaymentId = settled.id;
+        order.lastPaymentStatus = settled.status;
+        order.lastPaymentAt = settled.confirmedDate || settled.clientPaymentDate || settled.paymentDate || new Date().toISOString();
+        order.paidAt = order.paidAt || order.lastPaymentAt;
+      }
       const provisioned = await provisionPaidMember(order);
-      Object.assign(order, provisioned, {
-        status: 'ACTIVE',
-        accessReviewRequired: false,
-        provisioningStatus: 'ACTIVE',
-        reconciledAt: new Date().toISOString()
-      });
+      if (settled) {
+        Object.assign(order, provisioned, {
+          status: 'ACTIVE', accessReviewRequired: false,
+          provisioningStatus: 'ACTIVE', reconciledAt: new Date().toISOString()
+        });
+      } else {
+        const trialStartedAt = order.trialStartedAt || order.createdAt || new Date().toISOString();
+        const dueDate = String(selected.subscription.nextDueDate);
+        const trialEndsAt = order.trialEndsAt || new Date(dueDate + 'T12:00:00-03:00').toISOString();
+        if (Date.now() >= Date.parse(trialEndsAt)) {
+          return res.status(409).json({
+            ok: false, stage: 'trial_expired', orderId: order.orderId,
+            message: 'A próxima cobrança não está mais no futuro. Nenhum acesso de teste foi liberado.'
+          });
+        }
+        Object.assign(order, provisioned, {
+          status: 'TRIALING', trialStartedAt, trialEndsAt,
+          accessReviewRequired: false, provisioningStatus: 'ACTIVE',
+          reconciledAt: new Date().toISOString()
+        });
+      }
       await save(ordersFile, currentOrders);
       return res.json({
-        ok: true,
-        reconciled: true,
-        email,
-        orderId: order.orderId,
-        paymentStatus: order.lastPaymentStatus,
+        ok: true, reconciled: true, email, orderId: order.orderId,
         subscriptionStatus: order.subscriptionStatus,
-        provisioningStatus: order.provisioningStatus,
-        hasAccess: true
+        paymentStatus: order.lastPaymentStatus || null,
+        accessMode: settled ? 'PAID' : 'TRIALING',
+        provisioningStatus: order.provisioningStatus, hasAccess: true,
+        appAccessEmailStatus: order.appAccessEmailStatus || null
       });
     } catch (error) {
       logger.error('Asaas billing reconciliation failed:', error.message, JSON.stringify(error.details || {}));
