@@ -214,3 +214,25 @@ test('blocked or unverified members do not receive legacy access', () => {
     loginEmailVerified: false
   }), false);
 });
+
+test('subscription deletion maps by the exact linked subscription ID', () => {
+  const orders = [{ orderId: 'order-delete', subscriptionId: 'sub-delete', customerId: 'cus-delete', status: 'ACTIVE' }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-delete',
+    event: 'SUBSCRIPTION_DELETED',
+    subscription: { id: 'sub-delete', customer: 'cus-delete', status: 'INACTIVE' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].status, 'INACTIVE');
+});
+
+test('payment events can map by a known Asaas customer when the subscription reference is absent', () => {
+  const orders = [{ orderId: 'order-customer', customerId: 'cus-customer', subscriptionId: null, status: 'PENDING_PAYMENT' }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-customer',
+    event: 'PAYMENT_CONFIRMED',
+    payment: { id: 'pay-customer', customer: 'cus-customer', status: 'CONFIRMED' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].status, 'PAID_AWAITING_REGISTRATION');
+});
