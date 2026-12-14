@@ -504,8 +504,8 @@ function registerAsaasBillingRoutes(app, options = {}) {
 body{margin:0;background:#07111f;color:#eef4ff;font:16px system-ui,sans-serif;display:grid;min-height:100vh;place-items:center}
 main{width:min(90%,520px);box-sizing:border-box;background:#101e30;border:1px solid #26384d;border-radius:22px;padding:28px;text-align:center}
 h1{font-size:25px}p{color:#bac8d8;line-height:1.6} .mark{font-size:44px;color:#e8c36e}
-a{color:#f2d48c}small{color:#91a4b8}
-</style><main><div class="mark">₿</div><h1 id="title">Recebemos seu retorno</h1><p id="message">Consultando a confirmação do Asaas e a ativação da sua conta...</p><p><small>BTC Cycle Intelligence</small></p><p><a href="https://www.bitcoinci.com.br/">Voltar ao site</a></p></main>
+a{color:#f2d48c}.primary{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;margin:12px 0 8px;padding:15px 24px;width:100%;border-radius:12px;background:linear-gradient(110deg,#1477cf,#2499df);color:#fff;text-decoration:none;font-weight:750;letter-spacing:.02em;box-shadow:0 8px 24px rgba(20,119,207,.22)}.primary[hidden]{display:none}small{color:#91a4b8}
+</style><main><div class="mark">₿</div><h1 id="title">Recebemos seu retorno</h1><p id="message">Consultando a confirmação do Asaas e a ativação da sua conta...</p><p><small>BTC Cycle Intelligence</small></p><p><a id="appButton" class="primary" href="https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/" hidden>Acessar meu aplicativo</a></p><p id="accessHint" hidden><small>Entre com o mesmo e-mail utilizado na assinatura. Se ainda não criou sua senha, confira a mensagem de primeiro acesso enviada ao seu e-mail.</small></p><p><a href="https://www.bitcoinci.com.br/">Voltar ao site</a></p></main>
 <script>
 const orderId=${JSON.stringify(orderId)};
 async function check(){
@@ -514,7 +514,13 @@ async function check(){
   const data=await response.json();
   if(!response.ok) throw new Error('Não foi possível consultar o pedido.');
   const title=document.getElementById('title'), message=document.getElementById('message');
-  if(data.hasAccess){title.textContent='Assinatura ativada!';message.textContent=data.message;return;}
+  if(data.hasAccess){
+   title.textContent='Assinatura ativada!';
+   message.textContent='Pagamento confirmado e acesso liberado. Seu aplicativo já está pronto.';
+   document.getElementById('appButton').hidden=false;
+   document.getElementById('accessHint').hidden=false;
+   return;
+  }
   title.textContent=data.paid?'Pagamento confirmado':'Pedido em processamento';
   message.textContent=data.message;
  }catch(e){document.getElementById('message').textContent=e.message;}
