@@ -114,7 +114,7 @@ async function provisionPaidMember(order, options = {}) {
     displayName: order.displayName
   }, options);
   const updated = { ...order, memberId: member.id, provisioningStatus: 'ACTIVE', provisionedAt: new Date().toISOString() };
-  if (created && !order.passwordEmailSentAt) {
+  if (!order.passwordEmailSentAt && (!order.memberId || created)) {
     await sendSetPasswordEmail(order.email, options);
     updated.passwordEmailSentAt = new Date().toISOString();
   }
