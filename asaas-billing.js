@@ -111,8 +111,11 @@ function applyAsaasEvent(orders, payload) {
   order.updatedAt = now;
 
   if (event === 'CHECKOUT_PAID') {
-    order.status = 'PAID_AWAITING_REGISTRATION';
-    order.paidAt = now;
+    // For recurring checkouts, checkout completion alone does not prove the first subscription charge settled.
+    order.checkoutStatus = 'PAID';
+    if (!['ACTIVE', 'PAID_AWAITING_REGISTRATION', 'PAYMENT_REVIEW_REQUIRED'].includes(order.status)) {
+      order.status = 'PENDING_PAYMENT';
+    }
     order.accessReviewRequired = true;
   } else if (event === 'CHECKOUT_CANCELED' || event === 'CHECKOUT_EXPIRED') {
     if (order.status !== 'PAID_AWAITING_REGISTRATION' && order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
@@ -120,8 +123,9 @@ function applyAsaasEvent(orders, payload) {
     }
   } else if (event === 'SUBSCRIPTION_CREATED') {
     order.subscriptionId = subscription && subscription.id || order.subscriptionId;
+    order.customerId = subscription && subscription.customer || order.customerId;
     order.subscriptionStatus = subscription && subscription.status || 'ACTIVE';
-    if (order.status !== 'PAID_AWAITING_REGISTRATION' && order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+    if (!['PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'ACTIVE', 'PAYMENT_REVIEW_REQUIRED'].includes(order.status)) {
       order.status = 'PENDING_PAYMENT';
     }
   } else if (event === 'SUBSCRIPTION_INACTIVATED' || event === 'SUBSCRIPTION_DELETED') {
@@ -134,13 +138,13 @@ function applyAsaasEvent(orders, payload) {
     order.lastPaymentStatus = event;
     order.lastPaymentAt = now;
     order.lastPaymentId = payment && payment.id || order.lastPaymentId;
+    order.paidAt = order.paidAt || now;
     if (order.provisioningStatus === 'ACTIVE') {
       order.status = 'ACTIVE';
       order.accessReviewRequired = false;
-    } else if (order.status === 'PAID_AWAITING_REGISTRATION' || order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
+    } else {
+      order.status = 'PAID_AWAITING_REGISTRATION';
       order.accessReviewRequired = true;
-    } else if (order.status !== 'PENDING_OWNER_APPROVAL') {
-      order.status = 'ACTIVE';
     }
   } else if (
     event === 'PAYMENT_OVERDUE' ||
@@ -561,8 +565,24 @@ check();setInterval(check,5000);
       const seen = events();
       if (seen.includes(payload.id)) return res.status(200).json({ received: true, duplicate: true });
       const currentOrders = orders();
+      // A recurring subscription-created event may omit externalReference and arrive before
+      // checkout/customer events. Resolve its Asaas customer to the unique pending order by email.
+      if (payload.event === 'SUBSCRIPTION_CREATED' && payload.subscription && payload.subscription.customer) {
+        const customerId = String(payload.subscription.customer);
+        const alreadyLinked = currentOrders.some(item => item.customerId === customerId);
+        if (!alreadyLinked) {
+          const customer = await asaasGet('/v3/customers/' + encodeURIComponent(customerId));
+          const customerEmail = String(customer.email || '').trim().toLowerCase();
+          const candidates = currentOrders.filter(item =>
+            String(item.email || '').trim().toLowerCase() === customerEmail &&
+            !item.subscriptionId &&
+            ['CREATING', 'PENDING_PAYMENT', 'CHECKOUT_COMPLETED_AWAITING_PAYMENT'].includes(item.status)
+          );
+          if (customerEmail && candidates.length === 1) candidates[0].customerId = customerId;
+        }
+      }
       const outcome = applyAsaasEvent(currentOrders, payload);
-      if (outcome.matched && ['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
+      if (outcome.matched && ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
         const order = currentOrders.find(item => item.orderId === outcome.orderId);
         if (order) {
           const provisioned = await provisionPaidMember(order);
