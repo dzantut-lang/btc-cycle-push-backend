@@ -151,6 +151,15 @@ function registerAsaasBillingRoutes(app, options = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
 
   let writeQueue = Promise.resolve();
+  let checkoutQueue = Promise.resolve();
+  async function withCheckoutLock(work) {
+    const previous = checkoutQueue;
+    let release;
+    checkoutQueue = new Promise(resolve => { release = resolve; });
+    await previous.catch(() => {});
+    try { return await work(); }
+    finally { release(); }
+  }
   function readJson(file, fallback) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
   }
@@ -230,44 +239,65 @@ function registerAsaasBillingRoutes(app, options = {}) {
       const identity = await getAuthenticatedMember(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
       const member = identity.member;
-      const currentOrders = orders();
-      const existing = currentOrders.find(item =>
-        item.memberId === member.id &&
-        ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
-        (item.status !== 'CREATING' && item.status !== 'PENDING_PAYMENT' || Date.parse(item.expiresAt || '') > Date.now())
-      );
-      if (existing && existing.checkoutUrl && ['CREATING', 'PENDING_PAYMENT'].includes(existing.status)) {
-        return res.json({ ok: true, checkoutUrl: existing.checkoutUrl, price: existing.price, reused: true, orderId: existing.orderId });
-      }
-      if (existing && ['PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(existing.status)) {
-        return res.status(409).json({ error: 'subscription_already_registered', status: existing.status });
-      }
+      const reservation = await withCheckoutLock(async () => {
+        const currentOrders = orders();
+        const existing = currentOrders.find(item =>
+          item.memberId === member.id &&
+          ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
+          (item.status !== 'CREATING' && item.status !== 'PENDING_PAYMENT' || Date.parse(item.expiresAt || '') > Date.now())
+        );
+        if (existing && existing.checkoutUrl && ['CREATING', 'PENDING_PAYMENT'].includes(existing.status)) {
+          return { kind: 'reuse', order: existing };
+        }
+        if (existing && existing.status === 'CREATING') {
+          return { kind: 'in_progress' };
+        }
+        if (existing && ['PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(existing.status)) {
+          return { kind: 'already_registered', status: existing.status };
+        }
 
-      const reserved = currentOrders.filter(item =>
-        item.status === 'PAID_AWAITING_OWNER_APPROVAL' ||
-        item.status === 'PENDING_OWNER_APPROVAL' ||
-        item.status === 'ACTIVE' ||
-        (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > Date.now())
-      ).length;
-      const price = priceForPosition(reserved + 1);
-      const orderId = crypto.randomUUID();
-      const now = new Date();
-      const order = {
-        orderId,
-        memberId: member.id,
-        email: String(member.loginEmail).toLowerCase(),
-        price,
-        currency: 'BRL',
-        cycle: 'MONTHLY',
-        tier: reserved < FIRST_TIER_LIMIT ? 'FOUNDING_30' : 'STANDARD',
-        status: 'CREATING',
-        createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + CHECKOUT_MINUTES * 60 * 1000).toISOString(),
-        accessReviewRequired: false
-      };
-      currentOrders.push(order);
-      await save(ordersFile, currentOrders);
-
+        const reserved = currentOrders.filter(item =>
+          item.status === 'PAID_AWAITING_OWNER_APPROVAL' ||
+          item.status === 'PENDING_OWNER_APPROVAL' ||
+          item.status === 'ACTIVE' ||
+          (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > Date.now())
+        ).length;
+        const price = priceForPosition(reserved + 1);
+        const orderId = crypto.randomUUID();
+        const now = new Date();
+        const order = {
+          orderId,
+          memberId: member.id,
+          email: String(member.loginEmail).toLowerCase(),
+          price,
+          currency: 'BRL',
+          cycle: 'MONTHLY',
+          tier: reserved < FIRST_TIER_LIMIT ? 'FOUNDING_30' : 'STANDARD',
+          status: 'CREATING',
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + CHECKOUT_MINUTES * 60 * 1000).toISOString(),
+          accessReviewRequired: false
+        };
+        currentOrders.push(order);
+        await save(ordersFile, currentOrders);
+        return { kind: 'created', order, price, reserved };
+      });
+      if (reservation.kind === 'reuse') {
+        return res.json({
+          ok: true,
+          checkoutUrl: reservation.order.checkoutUrl,
+          price: reservation.order.price,
+          reused: true,
+          orderId: reservation.order.orderId
+        });
+      }
+      if (reservation.kind === 'in_progress') {
+        return res.status(409).json({ error: 'checkout_in_progress', message: 'Seu checkout já está sendo preparado. Aguarde alguns segundos e tente novamente.' });
+      }
+      if (reservation.kind === 'already_registered') {
+        return res.status(409).json({ error: 'subscription_already_registered', status: reservation.status });
+      }
+      const { order, price, reserved } = reservation;
       const name = [member.contact && member.contact.firstName, member.contact && member.contact.lastName]
         .filter(Boolean).join(' ').trim() || member.profile && member.profile.nickname || member.loginEmail;
       const payload = buildCheckoutPayload({
