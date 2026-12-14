@@ -304,6 +304,28 @@ function registerAsaasBillingRoutes(app, options = {}) {
     return data;
   }
 
+  async function asaasGet(pathname) {
+    const response = await fetch(apiBase() + pathname, {
+      method: 'GET',
+      headers: {
+        access_token: process.env.ASAAS_API_KEY,
+        Accept: 'application/json',
+        'User-Agent': 'BTC-Cycle-Intelligence/1.0'
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error('ASAAS_HTTP_' + response.status);
+      error.details = Array.isArray(data.errors) ? data.errors.map(item => ({
+        code: String(item.code || '').slice(0, 100),
+        description: String(item.description || '').slice(0, 240)
+      })) : [];
+      throw error;
+    }
+    return data;
+  }
+
   app.get('/api/billing/config', (_req, res) => {
     const now = Date.now();
     const reserved = orders().filter(item =>
@@ -544,6 +566,102 @@ check();setInterval(check,5000);
     } catch (error) {
       logger.error('Asaas webhook persistence failed:', error.message);
       return res.status(503).json({ error: 'webhook_persistence_failed' });
+    }
+  });
+
+  app.post('/api/admin/billing/reconcile', requireAdmin, async (req, res) => {
+    const email = String(req.body && req.body.email || '').trim().toLowerCase();
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'valid_email_required' });
+    }
+    try {
+      const customerResult = await asaasGet('/v3/customers?email=' + encodeURIComponent(email));
+      const customers = Array.isArray(customerResult.data) ? customerResult.data : [];
+      const customer = customers.find(item => String(item.email || '').trim().toLowerCase() === email);
+      if (!customer) return res.status(404).json({ ok: false, stage: 'customer', message: 'Cliente não encontrado na conta Asaas configurada.' });
+
+      const subscriptionResult = await asaasGet('/v3/subscriptions?customer=' + encodeURIComponent(customer.id));
+      const subscriptions = Array.isArray(subscriptionResult.data) ? subscriptionResult.data : [];
+      const candidates = [];
+      for (const subscription of subscriptions) {
+        const paymentResult = await asaasGet('/v3/payments?subscription=' + encodeURIComponent(subscription.id));
+        const payments = Array.isArray(paymentResult.data) ? paymentResult.data : [];
+        const validPayments = payments.filter(payment =>
+          ['CONFIRMED', 'RECEIVED'].includes(String(payment.status || '').toUpperCase()) &&
+          money(payment.value) === 79.90
+        );
+        candidates.push({ subscription, validPayments });
+      }
+      const confirmed = candidates.flatMap(item => item.validPayments.map(payment => ({
+        subscription: item.subscription,
+        payment
+      })));
+      if (!confirmed.length) {
+        return res.status(404).json({
+          ok: false,
+          stage: 'payment',
+          customerId: customer.id,
+          subscriptionsFound: subscriptions.length,
+          message: 'Nenhuma cobrança de R$ 79,90 com status CONFIRMED ou RECEIVED foi encontrada nas assinaturas deste cliente.'
+        });
+      }
+      const currentOrders = orders();
+      const matchingOrders = currentOrders.filter(item => String(item.email || '').trim().toLowerCase() === email);
+      if (matchingOrders.length !== 1) {
+        return res.status(409).json({
+          ok: false,
+          stage: 'order_match',
+          customerId: customer.id,
+          confirmedPayments: confirmed.map(item => ({
+            paymentId: item.payment.id,
+            paymentStatus: item.payment.status,
+            value: item.payment.value,
+            subscriptionId: item.subscription.id
+          })),
+          matchingOrders: matchingOrders.length,
+          message: 'Pagamento confirmado localizado, mas não existe exatamente um pedido correspondente ao e-mail. Nenhuma conta foi ativada.'
+        });
+      }
+      const order = matchingOrders[0];
+      const selected = confirmed.find(item =>
+        !order.subscriptionId || order.subscriptionId === item.subscription.id
+      );
+      if (!selected) {
+        return res.status(409).json({
+          ok: false,
+          stage: 'subscription_match',
+          orderId: order.orderId,
+          message: 'O pedido existente não corresponde à assinatura localizada. Nenhuma conta foi ativada.'
+        });
+      }
+      order.customerId = customer.id;
+      order.subscriptionId = selected.subscription.id;
+      order.lastPaymentId = selected.payment.id;
+      order.lastPaymentStatus = selected.payment.status;
+      order.lastPaymentAt = selected.payment.confirmedDate || selected.payment.clientPaymentDate || selected.payment.paymentDate || new Date().toISOString();
+      order.paidAt = order.paidAt || order.lastPaymentAt;
+      order.subscriptionStatus = selected.subscription.status || order.subscriptionStatus;
+      const provisioned = await provisionPaidMember(order);
+      Object.assign(order, provisioned, {
+        status: 'ACTIVE',
+        accessReviewRequired: false,
+        provisioningStatus: 'ACTIVE',
+        reconciledAt: new Date().toISOString()
+      });
+      await save(ordersFile, currentOrders);
+      return res.json({
+        ok: true,
+        reconciled: true,
+        email,
+        orderId: order.orderId,
+        paymentStatus: order.lastPaymentStatus,
+        subscriptionStatus: order.subscriptionStatus,
+        provisioningStatus: order.provisioningStatus,
+        hasAccess: true
+      });
+    } catch (error) {
+      logger.error('Asaas billing reconciliation failed:', error.message, JSON.stringify(error.details || {}));
+      return res.status(502).json({ ok: false, error: 'billing_reconciliation_failed' });
     }
   });
 
