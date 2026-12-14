@@ -265,7 +265,19 @@ function registerAsaasBillingRoutes(app, options = {}) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error('ASAAS_HTTP_' + response.status);
-      error.details = data;
+      const apiErrors = Array.isArray(data.errors) ? data.errors : [];
+      error.details = {
+        errors: apiErrors.map(item => ({
+          code: String(item.code || '').slice(0, 100),
+          description: String(item.description || '').slice(0, 240)
+        })),
+        keyDiagnostics: {
+          present: Boolean(process.env.ASAAS_API_KEY),
+          startsWithSandboxPrefix: String(process.env.ASAAS_API_KEY || '').startsWith('$aact_hmlg_'),
+          startsWithProductionPrefix: String(process.env.ASAAS_API_KEY || '').startsWith('$aact_prod_'),
+          hasOuterWhitespace: String(process.env.ASAAS_API_KEY || '') !== String(process.env.ASAAS_API_KEY || '').trim()
+        }
+      };
       throw error;
     }
     return data;
@@ -399,7 +411,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         throw error;
       }
     } catch (error) {
-      logger.error('Asaas checkout creation failed:', error.message);
+      logger.error('Asaas checkout creation failed:', error.message, JSON.stringify(error.details || {}));
       res.status(502).json({ error: 'checkout_creation_failed', message: 'Não foi possível iniciar o checkout. Tente novamente.' });
     }
   });
