@@ -256,7 +256,8 @@ function registerAsaasBillingRoutes(app, options = {}) {
       headers: {
         access_token: process.env.ASAAS_API_KEY,
         'Content-Type': 'application/json',
-        Accept: 'application/json'
+        Accept: 'application/json',
+        'User-Agent': 'BTC-Cycle-Intelligence/1.0'
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15000)
