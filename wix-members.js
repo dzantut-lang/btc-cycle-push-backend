@@ -40,6 +40,7 @@ async function wixRequest(pathname, method, body, options = {}) {
     method,
     headers: {
       Authorization: token,
+      ...(env.WIX_SITE_ID ? { 'wix-site-id': env.WIX_SITE_ID } : {}),
       'Content-Type': 'application/json',
       Accept: 'application/json'
     },
@@ -108,15 +109,49 @@ async function sendSetPasswordEmail(email, options = {}) {
   return result;
 }
 
+async function sendAppAccessEmail(email, displayName, orderId, options = {}) {
+  const env = options.env || process.env;
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new Error('WIX_APP_ACCESS_EMAIL_INVALID');
+  const appUrl = String(env.BTC_CYCLE_APP_URL || '').trim().replace(/\/+$/, '');
+  if (!appUrl || !appUrl.startsWith('https://')) throw new Error('BTC_CYCLE_APP_URL_MISSING');
+  if (!env.WIX_SITE_ID) throw new Error('WIX_SITE_ID_MISSING');
+  const safeName = String(displayName || '').trim().replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[character]));
+  const subject = 'Seu acesso ao BTC Cycle Intelligence está pronto';
+  const html = '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;padding:28px 12px;background:#07111f;color:#eef4ff;font-family:Arial,sans-serif"><main style="max-width:560px;margin:0 auto;padding:32px 26px;border:1px solid #31435a;border-radius:18px;background:#101e30"><div style="color:#e8c36e;font-size:13px;font-weight:800;letter-spacing:2px">BTC CYCLE INTELLIGENCE</div><h1 style="font-size:25px;line-height:1.25">Seu acesso está pronto</h1><p style="color:#c3cfdd;line-height:1.7">Olá' + (safeName ? ' ' + safeName : '') + ', sua assinatura foi registrada e seu acesso ao aplicativo está preparado.</p><p style="color:#c3cfdd;line-height:1.7">Abra o aplicativo pelo botão abaixo. Na tela de acesso, informe <strong>o mesmo e-mail usado na assinatura</strong> e selecione <strong>Criar senha / Primeiro acesso</strong> para receber as instruções seguras de criação da sua senha.</p><p style="margin:28px 0"><a href="' + appUrl + '/" style="display:inline-block;padding:15px 24px;border-radius:10px;background:#d9b66e;color:#111820;text-decoration:none;font-weight:800">ACESSAR O APLICATIVO</a></p><p style="color:#91a4b8;font-size:12px;line-height:1.6">Se o botão não abrir, copie este endereço para o navegador:<br><a style="color:#e8c36e" href="' + appUrl + '/">' + appUrl + '/</a></p><p style="color:#91a4b8;font-size:12px">Se você não reconhece esta assinatura, ignore esta mensagem.</p></main></body></html>';
+  const textContent = 'Seu acesso ao BTC Cycle Intelligence está pronto. Abra ' + appUrl + '/ e informe o mesmo e-mail usado na assinatura. Depois, selecione "Criar senha / Primeiro acesso" para receber as instruções seguras de criação da senha.';
+  const body = {
+    emailTransmission: {
+      emailSubject: subject,
+      emailHtmlContent: html,
+      emailTextContent: textContent,
+      senderName: 'BTC Cycle Intelligence',
+      toRecipients: [{ emailAddress: normalized }],
+      type: 'TRANSACTIONAL'
+    },
+    ...(orderId ? { idempotencyKey: orderId } : {})
+  };
+  const result = await wixRequest('/emails/transmissions/v1/email-transmissions/send', 'POST', body, options);
+  const transmission = result && result.emailTransmission;
+  if (!transmission || !transmission.id || transmission.status !== 'ACCEPTED') {
+    throw new Error('WIX_APP_ACCESS_EMAIL_NOT_ACCEPTED');
+  }
+  return { id: transmission.id, status: transmission.status };
+}
+
 async function provisionPaidMember(order, options = {}) {
   const { member, created } = await createOrApproveMember({
     email: order.email,
     displayName: order.displayName
   }, options);
   const updated = { ...order, memberId: member.id, provisioningStatus: 'ACTIVE', provisionedAt: new Date().toISOString() };
-  if (!order.passwordEmailSentAt && (!order.memberId || created)) {
-    await sendSetPasswordEmail(order.email, options);
-    updated.passwordEmailSentAt = new Date().toISOString();
+  if (!order.appAccessEmailSentAt) {
+    const transmission = await sendAppAccessEmail(order.email, order.displayName, order.orderId, options);
+    updated.appAccessEmailSentAt = new Date().toISOString();
+    updated.appAccessEmailTransmissionId = transmission.id;
+    updated.appAccessEmailStatus = transmission.status;
   }
   return updated;
 }
@@ -133,6 +168,7 @@ module.exports = {
   findMemberByEmail,
   createOrApproveMember,
   sendSetPasswordEmail,
+  sendAppAccessEmail,
   provisionPaidMember,
   clearTokenCache
 };
