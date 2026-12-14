@@ -1,0 +1,411 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const FIRST_TIER_LIMIT = 30;
+const FIRST_TIER_PRICE = 79.90;
+const STANDARD_PRICE = 99.90;
+const CHECKOUT_MINUTES = 60;
+const WIX_MEMBER_URL = 'https://www.wixapis.com/members/v1/members/my?fieldsets=FULL';
+
+function money(value) {
+  return Number(Number(value).toFixed(2));
+}
+
+function priceForPosition(position) {
+  return position <= FIRST_TIER_LIMIT ? FIRST_TIER_PRICE : STANDARD_PRICE;
+}
+
+function nextDueDate(now = new Date()) {
+  const next = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  return next.toISOString().slice(0, 10);
+}
+
+function buildCheckoutPayload({ orderId, price, baseUrl, email, displayName, now }) {
+  const safeBase = String(baseUrl || 'https://www.bitcoinci.com.br').replace(/\/+$/, '');
+  return {
+    billingTypes: ['CREDIT_CARD'],
+    chargeTypes: ['RECURRENT'],
+    minutesToExpire: CHECKOUT_MINUTES,
+    externalReference: orderId,
+    callback: {
+      cancelUrl: safeBase + '/?assinatura=cancelada',
+      expiredUrl: safeBase + '/?assinatura=expirada',
+      successUrl: safeBase + '/?assinatura=aguardando-confirmacao'
+    },
+    items: [{
+      name: 'BTC Cycle Intelligence — Assinatura mensal',
+      description: 'Acesso mensal ao BTC Cycle Intelligence. Cobrança recorrente mensal.',
+      quantity: 1,
+      value: money(price)
+    }],
+    subscription: {
+      cycle: 'MONTHLY',
+      nextDueDate: nextDueDate(now),
+      externalReference: orderId
+    },
+    customerData: {
+      name: String(displayName || email).slice(0, 100),
+      email: String(email).toLowerCase()
+    }
+  };
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a || ''), 'utf8');
+  const right = Buffer.from(String(b || ''), 'utf8');
+  return left.length === right.length && left.length > 0 && crypto.timingSafeEqual(left, right);
+}
+
+function applyAsaasEvent(orders, payload) {
+  const event = String(payload && payload.event || '');
+  const checkout = payload && payload.checkout;
+  const subscription = payload && payload.subscription;
+  const payment = payload && payload.payment;
+  let order = null;
+
+  if (checkout && checkout.id) {
+    order = orders.find(item => item.checkoutId === checkout.id) || null;
+  }
+  const externalReference =
+    (subscription && subscription.externalReference) ||
+    (payment && payment.externalReference) ||
+    (checkout && checkout.externalReference);
+  if (!order && externalReference) {
+    order = orders.find(item => item.orderId === externalReference) || null;
+  }
+  if (!order && subscription && subscription.customer) {
+    const matches = orders.filter(item => item.customerId === subscription.customer && !item.subscriptionId);
+    if (matches.length === 1) order = matches[0];
+  }
+  if (!order && payment && payment.subscription) {
+    order = orders.find(item => item.subscriptionId === payment.subscription) || null;
+  }
+
+  if (!order) return { matched: false, event };
+
+  const now = new Date().toISOString();
+  if (checkout && checkout.id) order.checkoutId = checkout.id;
+  if (checkout && checkout.customer) order.customerId = checkout.customer;
+  if (subscription && subscription.id) order.subscriptionId = subscription.id;
+  if (subscription && subscription.customer) order.customerId = subscription.customer;
+  order.lastEvent = event;
+  order.updatedAt = now;
+
+  if (event === 'CHECKOUT_PAID') {
+    order.status = 'PAID_AWAITING_OWNER_APPROVAL';
+    order.paidAt = now;
+    order.accessReviewRequired = true;
+  } else if (event === 'CHECKOUT_CANCELED' || event === 'CHECKOUT_EXPIRED') {
+    if (order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+      order.status = event === 'CHECKOUT_EXPIRED' ? 'EXPIRED' : 'CANCELED';
+    }
+  } else if (event === 'SUBSCRIPTION_CREATED') {
+    order.subscriptionId = subscription && subscription.id || order.subscriptionId;
+    order.subscriptionStatus = subscription && subscription.status || 'ACTIVE';
+    if (order.status !== 'PAID_AWAITING_OWNER_APPROVAL' && order.status !== 'ACTIVE') {
+      order.status = 'PENDING_PAYMENT';
+    }
+  } else if (event === 'SUBSCRIPTION_INACTIVATED' || event === 'SUBSCRIPTION_DELETED') {
+    order.subscriptionStatus = subscription && subscription.status || 'INACTIVE';
+    order.status = 'INACTIVE';
+    order.accessReviewRequired = true;
+  } else if (event === 'SUBSCRIPTION_UPDATED') {
+    order.subscriptionStatus = subscription && subscription.status || order.subscriptionStatus;
+  } else if (event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED') {
+    order.lastPaymentStatus = event;
+    order.lastPaymentAt = now;
+    order.lastPaymentId = payment && payment.id || order.lastPaymentId;
+    if (order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
+      order.accessReviewRequired = true;
+    } else if (order.status !== 'PENDING_OWNER_APPROVAL') {
+      order.status = 'ACTIVE';
+    }
+  } else if (
+    event === 'PAYMENT_OVERDUE' ||
+    event === 'PAYMENT_DELETED' ||
+    event === 'PAYMENT_REFUNDED' ||
+    event === 'PAYMENT_PARTIALLY_REFUNDED' ||
+    event === 'PAYMENT_CHARGEBACK_REQUESTED' ||
+    event === 'PAYMENT_CHARGEBACK_DISPUTE' ||
+    event === 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED' ||
+    event === 'PAYMENT_REPROVED_BY_RISK_ANALYSIS'
+  ) {
+    order.lastPaymentStatus = event;
+    order.lastPaymentId = payment && payment.id || order.lastPaymentId;
+    order.status = 'PAYMENT_REVIEW_REQUIRED';
+    order.accessReviewRequired = true;
+  }
+  return { matched: true, event, orderId: order.orderId, status: order.status };
+}
+
+function registerAsaasBillingRoutes(app, options = {}) {
+  const dataDir = options.dataDir || path.join(process.cwd(), 'data');
+  const persistFile = options.persistFile || (async () => false);
+  const requireAdmin = options.requireAdmin || ((_req, res) => res.status(503).json({ error: 'admin_route_unavailable' }));
+  const logger = options.logger || console;
+  const ordersFile = path.join(dataDir, 'billing-orders.json');
+  const eventsFile = path.join(dataDir, 'billing-events.json');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  let writeQueue = Promise.resolve();
+  let checkoutQueue = Promise.resolve();
+  async function withCheckoutLock(work) {
+    const previous = checkoutQueue;
+    let release;
+    checkoutQueue = new Promise(resolve => { release = resolve; });
+    await previous.catch(() => {});
+    try { return await work(); }
+    finally { release(); }
+  }
+  function readJson(file, fallback) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  }
+  function orders() { return readJson(ordersFile, []); }
+  function events() { return readJson(eventsFile, []); }
+  async function save(file, value) {
+    const task = writeQueue.catch(() => {}).then(async () => {
+      fs.writeFileSync(file, JSON.stringify(value, null, 2));
+      const persisted = await persistFile(file);
+      if (!persisted) throw new Error('BILLING_PERSISTENCE_FAILED');
+    });
+    writeQueue = task;
+    return task;
+  }
+  function apiBase() {
+    return process.env.ASAAS_ENV === 'production'
+      ? 'https://api.asaas.com'
+      : 'https://api-sandbox.asaas.com';
+  }
+  function configured() {
+    return Boolean(process.env.ASAAS_API_KEY && process.env.ASAAS_WEBHOOK_TOKEN &&
+      String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32);
+  }
+  async function getAuthenticatedMember(req) {
+    const authorization = String(req.get('authorization') || '');
+    const match = authorization.match(/^Bearer\s+(.+)$/i);
+    if (!match) return { error: 'member_session_required', status: 401 };
+    const response = await fetch(WIX_MEMBER_URL, {
+      method: 'GET',
+      headers: { Authorization: match[1], Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) return { error: 'invalid_member_session', status: 401 };
+    const data = await response.json();
+    const member = data && data.member;
+    if (!member || !member.id || !member.loginEmail) return { error: 'member_identity_unavailable', status: 401 };
+    if (member.status === 'BLOCKED') return { error: 'member_blocked', status: 403 };
+    if (member.loginEmailVerified === false) return { error: 'email_verification_required', status: 403 };
+    return { member };
+  }
+  async function asaasRequest(pathname, body) {
+    const response = await fetch(apiBase() + pathname, {
+      method: 'POST',
+      headers: {
+        access_token: process.env.ASAAS_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error('ASAAS_HTTP_' + response.status);
+      error.details = data;
+      throw error;
+    }
+    return data;
+  }
+
+  app.get('/api/billing/config', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json({
+      enabled: configured(),
+      currency: 'BRL',
+      billingCycle: 'MONTHLY',
+      paymentMethod: 'CREDIT_CARD',
+      launchPrice: FIRST_TIER_PRICE,
+      launchSlots: FIRST_TIER_LIMIT,
+      standardPrice: STANDARD_PRICE,
+      bonus: 'E-book Bitcoin para as 30 primeiras assinaturas'
+    });
+  });
+
+  app.post('/api/billing/checkout', async (req, res) => {
+    if (!configured()) return res.status(503).json({ error: 'billing_not_configured' });
+    try {
+      const identity = await getAuthenticatedMember(req);
+      if (identity.error) return res.status(identity.status).json({ error: identity.error });
+      const member = identity.member;
+      const reservation = await withCheckoutLock(async () => {
+        const currentOrders = orders();
+        const existing = currentOrders.find(item =>
+          item.memberId === member.id &&
+          ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
+          (item.status !== 'CREATING' && item.status !== 'PENDING_PAYMENT' || Date.parse(item.expiresAt || '') > Date.now())
+        );
+        if (existing && existing.checkoutUrl && ['CREATING', 'PENDING_PAYMENT'].includes(existing.status)) {
+          return { kind: 'reuse', order: existing };
+        }
+        if (existing && existing.status === 'CREATING') {
+          return { kind: 'in_progress' };
+        }
+        if (existing && ['PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(existing.status)) {
+          return { kind: 'already_registered', status: existing.status };
+        }
+
+        const reserved = currentOrders.filter(item =>
+          Boolean(item.paidAt) ||
+          item.status === 'PAID_AWAITING_OWNER_APPROVAL' ||
+          item.status === 'PENDING_OWNER_APPROVAL' ||
+          item.status === 'ACTIVE' ||
+          (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > Date.now())
+        ).length;
+        const price = priceForPosition(reserved + 1);
+        const orderId = crypto.randomUUID();
+        const now = new Date();
+        const order = {
+          orderId,
+          memberId: member.id,
+          email: String(member.loginEmail).toLowerCase(),
+          price,
+          currency: 'BRL',
+          cycle: 'MONTHLY',
+          tier: reserved < FIRST_TIER_LIMIT ? 'FOUNDING_30' : 'STANDARD',
+          status: 'CREATING',
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + CHECKOUT_MINUTES * 60 * 1000).toISOString(),
+          accessReviewRequired: false
+        };
+        currentOrders.push(order);
+        await save(ordersFile, currentOrders);
+        return { kind: 'created', order, price, reserved };
+      });
+      if (reservation.kind === 'reuse') {
+        return res.json({
+          ok: true,
+          checkoutUrl: reservation.order.checkoutUrl,
+          price: reservation.order.price,
+          reused: true,
+          orderId: reservation.order.orderId
+        });
+      }
+      if (reservation.kind === 'in_progress') {
+        return res.status(409).json({ error: 'checkout_in_progress', message: 'Seu checkout já está sendo preparado. Aguarde alguns segundos e tente novamente.' });
+      }
+      if (reservation.kind === 'already_registered') {
+        return res.status(409).json({ error: 'subscription_already_registered', status: reservation.status });
+      }
+      const { order, price, reserved } = reservation;
+      const name = [member.contact && member.contact.firstName, member.contact && member.contact.lastName]
+        .filter(Boolean).join(' ').trim() || member.profile && member.profile.nickname || member.loginEmail;
+      const payload = buildCheckoutPayload({
+        orderId,
+        price,
+        baseUrl: process.env.BTC_CYCLE_PUBLIC_URL,
+        email: member.loginEmail,
+        displayName: name,
+        now
+      });
+      try {
+        const result = await asaasRequest('/v3/checkouts', payload);
+        if (!result || !result.id || !result.link) throw new Error('ASAAS_CHECKOUT_RESPONSE_INVALID');
+        const latest = orders();
+        const saved = latest.find(item => item.orderId === orderId);
+        if (saved) {
+          saved.checkoutId = result.id;
+          saved.checkoutUrl = result.link;
+          saved.status = 'PENDING_PAYMENT';
+          saved.updatedAt = new Date().toISOString();
+          await save(ordersFile, latest);
+        }
+        return res.status(201).json({
+          ok: true,
+          orderId,
+          checkoutUrl: result.link,
+          price,
+          tier: order.tier,
+          billingCycle: 'MONTHLY',
+          expiresAt: order.expiresAt,
+          first30SlotsRemaining: Math.max(0, FIRST_TIER_LIMIT - reserved - (order.tier === 'FOUNDING_30' ? 1 : 0))
+        });
+      } catch (error) {
+        const latest = orders();
+        const index = latest.findIndex(item => item.orderId === orderId);
+        if (index >= 0) latest.splice(index, 1);
+        await save(ordersFile, latest).catch(() => {});
+        throw error;
+      }
+    } catch (error) {
+      logger.error('Asaas checkout creation failed:', error.message);
+      res.status(502).json({ error: 'checkout_creation_failed', message: 'Não foi possível iniciar o checkout. Tente novamente.' });
+    }
+  });
+
+  app.get('/api/billing/status', async (req, res) => {
+    try {
+      const identity = await getAuthenticatedMember(req);
+      if (identity.error) return res.status(identity.status).json({ error: identity.error });
+      const memberOrders = orders().filter(item => item.memberId === identity.member.id)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      const latest = memberOrders[0] || null;
+      res.set('Cache-Control', 'no-store').json({
+        ok: true,
+        status: latest ? latest.status : 'NO_SUBSCRIPTION',
+        price: latest ? latest.price : null,
+        tier: latest ? latest.tier : null,
+        accessReviewRequired: Boolean(latest && latest.accessReviewRequired),
+        lastPaymentStatus: latest ? latest.lastPaymentStatus || null : null
+      });
+    } catch (_error) {
+      res.status(502).json({ error: 'billing_status_unavailable' });
+    }
+  });
+
+  app.post('/api/webhooks/asaas', async (req, res) => {
+    const supplied = req.get('asaas-access-token') || '';
+    if (!process.env.ASAAS_WEBHOOK_TOKEN || !safeEqual(supplied, process.env.ASAAS_WEBHOOK_TOKEN)) {
+      return res.status(401).json({ error: 'invalid_webhook_token' });
+    }
+    const payload = req.body || {};
+    if (!payload.id || !payload.event) return res.status(400).json({ error: 'invalid_event' });
+    try {
+      const seen = events();
+      if (seen.includes(payload.id)) return res.status(200).json({ received: true, duplicate: true });
+      const currentOrders = orders();
+      const outcome = applyAsaasEvent(currentOrders, payload);
+      const nextEvents = [...seen, payload.id].slice(-5000);
+      await save(ordersFile, currentOrders);
+      await save(eventsFile, nextEvents);
+      if (!outcome.matched) logger.warn('Asaas webhook without matching order:', payload.event, payload.id);
+      return res.status(200).json({ received: true, matched: outcome.matched, status: outcome.status || null });
+    } catch (error) {
+      logger.error('Asaas webhook persistence failed:', error.message);
+      return res.status(503).json({ error: 'webhook_persistence_failed' });
+    }
+  });
+
+  app.get('/api/admin/billing/orders', requireAdmin, (_req, res) => {
+    const all = orders().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    res.set('Cache-Control', 'no-store').json({
+      count: all.length,
+      paid: all.filter(item => Boolean(item.paidAt)).length,
+      orders: all.map(({ orderId, memberId, email, price, tier, status, createdAt, paidAt, subscriptionId, lastPaymentStatus, accessReviewRequired }) => ({
+        orderId, memberId, email, price, tier, status, createdAt, paidAt: paidAt || null,
+        subscriptionId: subscriptionId || null,
+        lastPaymentStatus: lastPaymentStatus || null,
+        accessReviewRequired: Boolean(accessReviewRequired)
+      }))
+    });
+  });
+}
+
+module.exports = {
+  registerAsaasBillingRoutes,
+  priceForPosition,
+  buildCheckoutPayload,
+  applyAsaasEvent,
+  safeEqual
+};

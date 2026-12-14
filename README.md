@@ -46,3 +46,32 @@ Backend do BTC Cycle Desk / BTC Cycle Intelligence. O serviço oferece endpoints
 
 ## iPhone
 Web Push exige versão compatível de iOS/iPadOS e normalmente que o site seja adicionado à Tela de Início e aberto como web app. O usuário precisa conceder permissão. Teste a entrega real no dispositivo antes de considerar o recurso operacional.
+
+
+## Asaas recurring billing
+
+The billing module is isolated from the market-data and signal-engine routes.
+
+### Endpoints
+
+- \`POST /api/billing/checkout\`: creates a monthly recurring credit-card Checkout. Requires the signed-in Wix member access token in \`Authorization: Bearer <token>\`.
+- \`GET /api/billing/status\`: returns the latest billing state for the signed-in Wix member.
+- \`POST /api/webhooks/asaas\`: receives authenticated Asaas events.
+- \`GET /api/admin/billing/orders\`: lists billing records; requires the existing \`ADMIN_SECRET\`.
+
+### Required Render environment variables
+
+- \`ASAAS_API_KEY\`: Asaas API key. Keep it in Render secrets; never place it in browser code.
+- \`ASAAS_WEBHOOK_TOKEN\`: a dedicated random secret with at least 32 characters. This is not the Asaas API key.
+- \`ASAAS_ENV\`: \`sandbox\` during tests; change to \`production\` only after approval and end-to-end validation.
+- \`BTC_CYCLE_PUBLIC_URL\`: public presentation-site origin, normally \`https://www.bitcoinci.com.br\`.
+
+The first 30 reserved/paid places use R$ 79.90 per month; subsequent places use R$ 99.90 per month. A pending Checkout reserves a place for 60 minutes. The Checkout is recurring by card; the Asaas recurring Checkout guide documents this flow with \`CREDIT_CARD\`.
+
+A successful Checkout is recorded as \`PAID_AWAITING_OWNER_APPROVAL\`. It does not silently bypass the existing Wix owner-approval gate. Payment and subscription events are stored idempotently; overdue, refunded, chargeback, and inactive events are marked for access review.
+
+Configure Asaas Webhooks to deliver Checkout, Subscription, and Payment events to:
+
+\`https://btc-cycle-push-backend.onrender.com/api/webhooks/asaas\`
+
+Use the dedicated \`ASAAS_WEBHOOK_TOKEN\` as the webhook \`authToken\`, and select sequential delivery where available. Test with Asaas Sandbox before enabling production charges.
