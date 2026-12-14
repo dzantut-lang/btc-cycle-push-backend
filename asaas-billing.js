@@ -126,7 +126,10 @@ function applyAsaasEvent(orders, payload) {
     order.lastPaymentStatus = event;
     order.lastPaymentAt = now;
     order.lastPaymentId = payment && payment.id || order.lastPaymentId;
-    if (order.status === 'PAID_AWAITING_REGISTRATION' || order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
+    if (order.provisioningStatus === 'ACTIVE') {
+      order.status = 'ACTIVE';
+      order.accessReviewRequired = false;
+    } else if (order.status === 'PAID_AWAITING_REGISTRATION' || order.status === 'PAID_AWAITING_OWNER_APPROVAL') {
       order.accessReviewRequired = true;
     } else if (order.status !== 'PENDING_OWNER_APPROVAL') {
       order.status = 'ACTIVE';
