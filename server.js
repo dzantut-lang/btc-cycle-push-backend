@@ -8,6 +8,7 @@ const path = require('path');
 const { SignalObserver } = require('./signal-observer');
 const { getAnalysis: getEtfFlowAnalysis } = require('./etf-flow');
 const { persistFile, restoreFiles, status: persistentStorageStatus, isConfigured } = require('./durable-storage');
+const { registerAsaasBillingRoutes } = require('./asaas-billing');
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -605,6 +606,7 @@ async function startServer() {
   console.log('Durable storage restore:', JSON.stringify(restore));
   signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
   pulseTransitionTracker = new PulseTransitionTracker({ dataDir: DATA_DIR, sendPush, allowedOrigins: pulseAllowedOrigins });
+  registerAsaasBillingRoutes(app, { dataDir: DATA_DIR, persistFile, requireAdmin, logger: console });
   app.listen(Number(process.env.PORT || 8080), () => {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
     safeMonitor();
