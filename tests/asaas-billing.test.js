@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   priceForPosition,
   selectEntitledOrder,
+  isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
   safeEqual
@@ -185,4 +186,31 @@ test('an expired trial is not selected as entitled', () => {
     trialEndsAt: '2026-12-13T00:00:00.000Z'
   };
   assert.equal(selectEntitledOrder([expired], Date.parse('2026-12-14T00:00:00.000Z')), expired);
+});
+
+test('approved pre-subscription owner and legacy accounts retain free access', () => {
+  const emails = [
+    '8jsw69yvfg@privaterelay.appleid.com',
+    'meneghelli1986@hotmail.com',
+    'ronaldopalmeiras07@hotmail.com',
+    'eliomar.ifsp@gmail.com',
+    'ulysses.gomide@gmail.com',
+    'brunohpaschoal@outlook.com'
+  ];
+  for (const loginEmail of emails) {
+    assert.equal(isLegacyAccessMember({ loginEmail, status: 'APPROVED', loginEmailVerified: true }), true);
+  }
+});
+
+test('blocked or unverified members do not receive legacy access', () => {
+  assert.equal(isLegacyAccessMember({
+    loginEmail: 'meneghelli1986@hotmail.com',
+    status: 'BLOCKED',
+    loginEmailVerified: true
+  }), false);
+  assert.equal(isLegacyAccessMember({
+    loginEmail: 'adm.basquetemeneghelli@hotmail.com',
+    status: 'APPROVED',
+    loginEmailVerified: false
+  }), false);
 });
