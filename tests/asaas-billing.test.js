@@ -28,8 +28,21 @@ test('recurring checkout payload uses server-controlled amount and monthly cycle
   assert.deepEqual(payload.chargeTypes, ['RECURRENT']);
   assert.equal(payload.items[0].value, 79.90);
   assert.equal(payload.subscription.cycle, 'MONTHLY');
+  assert.ok(payload.customerData.name.length <= 30, 'Asaas checkout customer name must not exceed 30 characters');
   assert.equal(payload.externalReference, 'order-123');
   assert.match(payload.subscription.nextDueDate, /^\d{4}-\d{2}-\d{2} 12:00:00$/);
+});
+
+test('checkout customer name is trimmed to the Asaas 30-character limit', () => {
+  const payload = buildCheckoutPayload({
+    orderId: 'order-long-name',
+    price: 79.90,
+    email: 'buyer@example.com',
+    displayName: 'A Very Long Customer Full Name That Exceeds Thirty Characters',
+    now: new Date('2026-12-13T12:00:00.000Z')
+  });
+  assert.equal(payload.customerData.name.length, 30);
+  assert.equal(payload.customerData.name, 'A Very Long Customer Full Na');
 });
 
 test('checkout callbacks return to an order-specific backend status page', () => {
