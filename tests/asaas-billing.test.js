@@ -42,7 +42,7 @@ test('checkout customer name is trimmed to the Asaas 30-character limit', () => 
     now: new Date('2026-12-13T12:00:00.000Z')
   });
   assert.equal(payload.customerData.name.length, 30);
-  assert.equal(payload.customerData.name, 'A Very Long Customer Full Na');
+  assert.equal(payload.customerData.name, 'A Very Long Customer Full Name');
 });
 
 test('checkout callbacks return to an order-specific backend status page', () => {
