@@ -672,7 +672,7 @@ check();setInterval(check,5000);
     if (!payload.id || !payload.event) return res.status(400).json({ error: 'invalid_event' });
     try {
       const seen = events();
-      if (seen.includes(payload.id)) return res.status(200).json({ received: true, duplicate: true });
+      const wasSeen = seen.includes(payload.id);
       const currentOrders = orders();
       // A recurring subscription-created event may omit externalReference and arrive before
       // checkout/customer events. Resolve its Asaas customer to the unique pending order by email.
@@ -692,6 +692,24 @@ check();setInterval(check,5000);
         }
       }
       const outcome = applyAsaasEvent(currentOrders, payload);
+      if (wasSeen) {
+        const existingOrder = outcome.matched
+          ? currentOrders.find(item => item.orderId === outcome.orderId)
+          : null;
+        const alreadyProvisioned =
+          payload.event === 'SUBSCRIPTION_CREATED' &&
+          existingOrder &&
+          existingOrder.subscriptionId === payload.subscription?.id &&
+          existingOrder.provisioningStatus === 'ACTIVE';
+        const alreadyPaid =
+          ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event) &&
+          existingOrder &&
+          existingOrder.lastPaymentId === payload.payment?.id &&
+          existingOrder.provisioningStatus === 'ACTIVE';
+        if (alreadyProvisioned || alreadyPaid || !outcome.matched) {
+          return res.status(200).json({ received: true, duplicate: true });
+        }
+      }
       if (outcome.matched && ['SUBSCRIPTION_CREATED', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
         const order = currentOrders.find(item => item.orderId === outcome.orderId);
         if (order) {
