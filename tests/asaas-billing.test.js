@@ -29,7 +29,7 @@ test('recurring checkout payload uses server-controlled amount and monthly cycle
   assert.equal(payload.items[0].value, 79.90);
   assert.equal(payload.subscription.cycle, 'MONTHLY');
   assert.equal(payload.externalReference, 'order-123');
-  assert.equal(payload.subscription.externalReference, 'order-123');
+  assert.match(payload.subscription.nextDueDate, /^\d{4}-\d{2}-\d{2} 12:00:00$/);
 });
 
 test('checkout paid event marks the order for owner approval', () => {
