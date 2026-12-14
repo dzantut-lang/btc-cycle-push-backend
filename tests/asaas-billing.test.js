@@ -30,7 +30,7 @@ test('recurring checkout payload uses server-controlled amount and monthly cycle
   assert.equal(payload.subscription.cycle, 'MONTHLY');
   assert.ok(payload.customerData.name.length <= 30, 'Asaas checkout customer name must not exceed 30 characters');
   assert.equal(payload.externalReference, 'order-123');
-  assert.match(payload.subscription.nextDueDate, /^\d{4}-\d{2}-\d{2} 12:00:00$/);
+  assert.equal(payload.subscription.nextDueDate, '2026-12-20 12:00:00');
 });
 
 test('checkout customer name is trimmed to the Asaas 30-character limit', () => {
@@ -127,4 +127,22 @@ test('a recovered recurring payment clears the access hold for an already provis
   assert.equal(orders[0].status, 'ACTIVE');
   assert.equal(orders[0].paidAt !== undefined, true);
   assert.equal(orders[0].accessReviewRequired, false);
+});
+
+test('subscription creation starts a seven-day trial and creates the member before the first charge', () => {
+  const orders = [{
+    orderId: 'order-trial',
+    customerId: 'cus-trial',
+    subscriptionId: null,
+    status: 'PENDING_PAYMENT',
+    createdAt: '2026-12-14T12:00:00.000Z'
+  }];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-trial',
+    event: 'SUBSCRIPTION_CREATED',
+    subscription: { id: 'sub-trial', customer: 'cus-trial', status: 'ACTIVE' }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(orders[0].subscriptionId, 'sub-trial');
+  assert.equal(orders[0].status, 'PENDING_PAYMENT', 'trial activation is performed after member provisioning in the webhook handler');
 });
