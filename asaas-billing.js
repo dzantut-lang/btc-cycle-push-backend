@@ -112,6 +112,12 @@ function applyAsaasEvent(orders, payload) {
   if (checkout && checkout.id) {
     order = orders.find(item => item.checkoutId === checkout.id) || null;
   }
+  if (!order && subscription && subscription.id) {
+    order = orders.find(item => item.subscriptionId === subscription.id) || null;
+  }
+  if (!order && payment && payment.id) {
+    order = orders.find(item => item.lastPaymentId === payment.id) || null;
+  }
   const externalReference =
     (subscription && subscription.externalReference) ||
     (payment && payment.externalReference) ||
@@ -120,11 +126,21 @@ function applyAsaasEvent(orders, payload) {
     order = orders.find(item => item.orderId === externalReference) || null;
   }
   if (!order && subscription && subscription.customer) {
-    const matches = orders.filter(item => item.customerId === subscription.customer && !item.subscriptionId);
+    const matches = orders.filter(item =>
+      item.customerId === subscription.customer &&
+      (!item.subscriptionId || item.subscriptionId === subscription.id)
+    );
     if (matches.length === 1) order = matches[0];
   }
   if (!order && payment && payment.subscription) {
     order = orders.find(item => item.subscriptionId === payment.subscription) || null;
+  }
+  if (!order && payment && payment.customer) {
+    const matches = orders.filter(item =>
+      item.customerId === payment.customer &&
+      (!item.subscriptionId || item.subscriptionId === payment.subscription)
+    );
+    if (matches.length === 1) order = matches[0];
   }
 
   if (!order) return { matched: false, event };
