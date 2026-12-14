@@ -558,9 +558,21 @@ check();setInterval(check,5000);
     try {
       const identity = await getAuthenticatedMember(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
-      const memberOrders = orders().filter(item => item.email === String(identity.member.loginEmail).toLowerCase())
+      const memberOrders = orders().filter(item => item.email === String(identity.member.loginEmail).trim().toLowerCase())
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      const latest = memberOrders[0] || null;
+      // A newer abandoned/duplicate checkout must not revoke an already active subscription.
+      // Prefer a currently entitled order; payment-review webhooks update that same order and
+      // therefore still suspend access immediately when the actual subscription is overdue.
+      const now = Date.now();
+      const entitled = memberOrders.find(item =>
+        !item.accessReviewRequired &&
+        item.provisioningStatus === 'ACTIVE' &&
+        (
+          item.status === 'ACTIVE' ||
+          (item.status === 'TRIALING' && now < Date.parse(item.trialEndsAt || ''))
+        )
+      );
+      const latest = entitled || memberOrders[0] || null;
       res.set('Cache-Control', 'no-store').json({
         ok: true,
         status: latest && latest.status === 'TRIALING' && Date.now() >= Date.parse(latest.trialEndsAt || '') ? 'TRIAL_EXPIRED' : (latest ? latest.status : 'NO_SUBSCRIPTION'),
