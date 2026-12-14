@@ -535,8 +535,13 @@ async function check(){
   if(!response.ok) throw new Error('Não foi possível consultar o pedido.');
   const title=document.getElementById('title'), message=document.getElementById('message');
   if(data.hasAccess){
-   title.textContent='Assinatura ativada!';
-   message.textContent='Pagamento confirmado e acesso liberado. Seu aplicativo já está pronto.';
+   if(data.status==='TRIALING'){
+    title.textContent='Seu teste gratuito começou!';
+    message.textContent=data.message;
+   }else{
+    title.textContent='Assinatura ativada!';
+    message.textContent='Pagamento confirmado e acesso liberado. Seu aplicativo já está pronto.';
+   }
    document.getElementById('appButton').hidden=false;
    document.getElementById('accessHint').hidden=false;
    return;
