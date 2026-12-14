@@ -32,6 +32,20 @@ test('recurring checkout payload uses server-controlled amount and monthly cycle
   assert.match(payload.subscription.nextDueDate, /^\d{4}-\d{2}-\d{2} 12:00:00$/);
 });
 
+test('checkout callbacks return to an order-specific backend status page', () => {
+  const payload = buildCheckoutPayload({
+    orderId: 'order-123',
+    price: 79.90,
+    backendUrl: 'https://btc-cycle-push-backend.onrender.com',
+    email: 'buyer@example.com',
+    displayName: 'Buyer',
+    now: new Date('2026-12-13T12:00:00.000Z')
+  });
+  assert.equal(payload.callback.successUrl, 'https://btc-cycle-push-backend.onrender.com/api/billing/return?orderId=order-123&result=sucesso');
+  assert.equal(payload.callback.cancelUrl, 'https://btc-cycle-push-backend.onrender.com/api/billing/return?orderId=order-123&result=cancelada');
+  assert.equal(payload.callback.expiredUrl, 'https://btc-cycle-push-backend.onrender.com/api/billing/return?orderId=order-123&result=expirada');
+});
+
 test('checkout paid event marks the order for owner approval', () => {
   const orders = [{ orderId: 'order-123', checkoutId: 'checkout-1', status: 'PENDING_PAYMENT' }];
   const result = applyAsaasEvent(orders, {
