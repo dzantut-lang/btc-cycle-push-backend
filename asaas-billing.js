@@ -11,6 +11,22 @@ const STANDARD_PRICE = 99.90;
 const CHECKOUT_MINUTES = 60;
 const WIX_MEMBER_URL = 'https://www.wixapis.com/members/v1/members/my?fieldsets=FULL';
 
+// Accounts approved before paid subscriptions were introduced remain entitled.
+const LEGACY_ACCESS_EMAILS = new Set([
+  '8jsw69yvfg@privaterelay.appleid.com',
+  'meneghelli1986@hotmail.com',
+  'ronaldopalmeiras07@hotmail.com',
+  'eliomar.ifsp@gmail.com',
+  'ulysses.gomide@gmail.com',
+  'brunohpaschoal@outlook.com'
+]);
+
+function isLegacyAccessMember(member) {
+  const email = String(member && member.loginEmail || '').trim().toLowerCase();
+  return Boolean(member && member.status === 'APPROVED' &&
+    member.loginEmailVerified === true && LEGACY_ACCESS_EMAILS.has(email));
+}
+
 function money(value) {
   return Number(Number(value).toFixed(2));
 }
@@ -569,6 +585,16 @@ check();setInterval(check,5000);
     try {
       const identity = await getAuthenticatedMember(req);
       if (identity.error) return res.status(identity.status).json({ error: identity.error });
+      if (isLegacyAccessMember(identity.member)) {
+        return res.set('Cache-Control', 'no-store').json({
+          ok: true,
+          status: 'LEGACY',
+          accessType: 'LEGACY',
+          hasAccess: true,
+          accessReviewRequired: false,
+          message: 'Acesso legado autorizado. Nenhuma assinatura é necessária.'
+        });
+      }
       const memberOrders = orders().filter(item => item.email === String(identity.member.loginEmail).trim().toLowerCase())
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       const latest = selectEntitledOrder(memberOrders);
@@ -768,6 +794,7 @@ module.exports = {
   registerAsaasBillingRoutes,
   priceForPosition,
   selectEntitledOrder,
+  isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
   safeEqual
