@@ -20,7 +20,7 @@ function priceForPosition(position) {
 }
 
 function nextDueDate(now = new Date()) {
-  const next = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const next = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
     year: 'numeric',
@@ -48,7 +48,7 @@ function buildCheckoutPayload({ orderId, price, baseUrl, checkoutUrl, backendUrl
     },
     items: [{
       name: 'BTC Cycle Intelligence Mensal',
-      description: 'Acesso mensal ao BTC Cycle Intelligence. Cobrança recorrente mensal.',
+      description: '7 dias gratuitos para testar o BTC Cycle Intelligence. Depois, assinatura mensal recorrente no cartão.',
       quantity: 1,
       value: money(price)
     }],
@@ -334,7 +334,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
     const now = Date.now();
     const reserved = orders().filter(item =>
       Boolean(item.paidAt) ||
-      ['PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
+      ['TRIALING', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
       (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > now)
     ).length;
     const slotsRemaining = Math.max(0, FIRST_TIER_LIMIT - reserved);
@@ -362,7 +362,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         const currentOrders = orders();
         const existing = currentOrders.find(item =>
           item.email === email &&
-          ['CREATING', 'PENDING_PAYMENT', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
+          ['CREATING', 'PENDING_PAYMENT', 'TRIALING', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) &&
           (item.status !== 'CREATING' && item.status !== 'PENDING_PAYMENT' || Date.parse(item.expiresAt || '') > Date.now())
         );
         if (existing && existing.checkoutUrl && ['CREATING', 'PENDING_PAYMENT'].includes(existing.status)) {
@@ -377,7 +377,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
 
         const reserved = currentOrders.filter(item =>
           Boolean(item.paidAt) ||
-          ['PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
+          ['TRIALING', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PENDING_OWNER_APPROVAL', 'ACTIVE'].includes(item.status) ||
           (['CREATING', 'PENDING_PAYMENT'].includes(item.status) && Date.parse(item.expiresAt || '') > Date.now())
         ).length;
         const price = priceForPosition(reserved + 1);
@@ -484,17 +484,33 @@ function registerAsaasBillingRoutes(app, options = {}) {
     if (!/^[0-9a-f-]{36}$/i.test(orderId)) return res.status(400).json({ error: 'invalid_order_id' });
     const order = orders().find(item => item.orderId === orderId);
     if (!order) return res.status(404).json({ error: 'order_not_found' });
+    const trialActive = order.status === 'TRIALING' &&
+      order.provisioningStatus === 'ACTIVE' &&
+      !order.accessReviewRequired &&
+      Date.now() < Date.parse(order.trialEndsAt || '');
+    const paidActive = order.status === 'ACTIVE' &&
+      order.provisioningStatus === 'ACTIVE' &&
+      !order.accessReviewRequired;
+    const hasAccess = Boolean(trialActive || paidActive);
+    const trialEndLabel = order.trialEndsAt
+      ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(new Date(order.trialEndsAt))
+      : null;
     res.set('Cache-Control', 'no-store').json({
       ok: true,
-      status: order.status,
+      status: trialActive ? 'TRIALING' : (order.status === 'TRIALING' ? 'TRIAL_EXPIRED' : order.status),
       paid: Boolean(order.paidAt),
-      hasAccess: Boolean(order.status === 'ACTIVE' && !order.accessReviewRequired && order.provisioningStatus === 'ACTIVE'),
+      hasAccess,
+      trialEndsAt: order.trialEndsAt || null,
       provisioningStatus: order.provisioningStatus || 'PENDING',
-      message: order.status === 'ACTIVE' && order.provisioningStatus === 'ACTIVE'
-        ? 'Pagamento confirmado e acesso ativado.'
-        : order.paidAt
-          ? 'Pagamento recebido. Estamos confirmando a ativação do acesso.'
-          : 'Aguardando confirmação do pagamento pelo Asaas.'
+      message: trialActive
+        ? 'Seu teste gratuito de 7 dias está ativo. A primeira cobrança recorrente está programada para ' + trialEndLabel + '.'
+        : paidActive
+          ? 'Pagamento confirmado e acesso ativado.'
+          : order.paidAt
+            ? 'Pagamento recebido. Estamos confirmando a ativação do acesso.'
+            : order.status === 'TRIALING' || order.status === 'TRIAL_EXPIRED'
+              ? 'Seu período de teste terminou. O acesso será retomado após a confirmação da cobrança.'
+              : 'Aguardando a criação da assinatura e a liberação do teste gratuito pelo Asaas.'
     });
   });
 
@@ -542,11 +558,15 @@ check();setInterval(check,5000);
       const latest = memberOrders[0] || null;
       res.set('Cache-Control', 'no-store').json({
         ok: true,
-        status: latest ? latest.status : 'NO_SUBSCRIPTION',
+        status: latest && latest.status === 'TRIALING' && Date.now() >= Date.parse(latest.trialEndsAt || '') ? 'TRIAL_EXPIRED' : (latest ? latest.status : 'NO_SUBSCRIPTION'),
         price: latest ? latest.price : null,
         tier: latest ? latest.tier : null,
         accessReviewRequired: Boolean(latest && latest.accessReviewRequired),
-        hasAccess: Boolean(latest && latest.status === 'ACTIVE' && !latest.accessReviewRequired && latest.provisioningStatus === 'ACTIVE'),
+        hasAccess: Boolean(latest && (
+          (latest.status === 'ACTIVE' && !latest.accessReviewRequired && latest.provisioningStatus === 'ACTIVE') ||
+          (latest.status === 'TRIALING' && !latest.accessReviewRequired && latest.provisioningStatus === 'ACTIVE' && Date.now() < Date.parse(latest.trialEndsAt || ''))
+        )),
+        trialEndsAt: latest ? latest.trialEndsAt || null : null,
         lastPaymentStatus: latest ? latest.lastPaymentStatus || null : null
       });
     } catch (_error) {
@@ -582,15 +602,28 @@ check();setInterval(check,5000);
         }
       }
       const outcome = applyAsaasEvent(currentOrders, payload);
-      if (outcome.matched && ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
+      if (outcome.matched && ['SUBSCRIPTION_CREATED', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
         const order = currentOrders.find(item => item.orderId === outcome.orderId);
         if (order) {
           const provisioned = await provisionPaidMember(order);
-          Object.assign(order, provisioned, {
-            status: 'ACTIVE',
-            accessReviewRequired: false,
-            provisioningStatus: 'ACTIVE'
-          });
+          if (payload.event === 'SUBSCRIPTION_CREATED') {
+            const trialStartedAt = order.trialStartedAt || order.createdAt || new Date().toISOString();
+            const trialEndsAt = order.trialEndsAt || new Date(new Date(trialStartedAt).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+            Object.assign(order, provisioned, {
+              status: Date.now() < Date.parse(trialEndsAt) ? 'TRIALING' : 'TRIAL_EXPIRED',
+              trialStartedAt,
+              trialEndsAt,
+              accessReviewRequired: Date.now() >= Date.parse(trialEndsAt),
+              provisioningStatus: 'ACTIVE'
+            });
+          } else {
+            Object.assign(order, provisioned, {
+              status: 'ACTIVE',
+              paidAt: order.paidAt || new Date().toISOString(),
+              accessReviewRequired: false,
+              provisioningStatus: 'ACTIVE'
+            });
+          }
         }
       }
       const nextEvents = [...seen, payload.id].slice(-5000);
