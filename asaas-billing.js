@@ -102,6 +102,35 @@ function safeEqual(a, b) {
   return left.length === right.length && left.length > 0 && crypto.timingSafeEqual(left, right);
 }
 
+function linkPendingOrderByCustomerEmail(orders, customerId, customerEmail, subscriptionId) {
+  const normalizedCustomerId = String(customerId || '').trim();
+  const normalizedEmail = String(customerEmail || '').trim().toLowerCase();
+  if (!normalizedCustomerId || !normalizedEmail) return { linked: false, reason: 'missing_customer_identity' };
+
+  const pendingStatuses = new Set([
+    'CREATING',
+    'PENDING_PAYMENT',
+    'CHECKOUT_COMPLETED_AWAITING_PAYMENT'
+  ]);
+  const candidates = orders.filter(item =>
+    String(item.email || '').trim().toLowerCase() === normalizedEmail &&
+    pendingStatuses.has(item.status) &&
+    (!item.subscriptionId || item.subscriptionId === subscriptionId) &&
+    (!item.customerId || item.customerId === normalizedCustomerId)
+  );
+
+  if (candidates.length !== 1) {
+    return {
+      linked: false,
+      reason: candidates.length ? 'ambiguous_pending_orders' : 'no_pending_order',
+      candidateCount: candidates.length
+    };
+  }
+
+  candidates[0].customerId = normalizedCustomerId;
+  return { linked: true, orderId: candidates[0].orderId };
+}
+
 function applyAsaasEvent(orders, payload) {
   const event = String(payload && payload.event || '');
   const checkout = payload && payload.checkout;
@@ -128,7 +157,8 @@ function applyAsaasEvent(orders, payload) {
   if (!order && subscription && subscription.customer) {
     const matches = orders.filter(item =>
       item.customerId === subscription.customer &&
-      (!item.subscriptionId || item.subscriptionId === subscription.id)
+      (!item.subscriptionId || item.subscriptionId === subscription.id) &&
+      ['CREATING', 'PENDING_PAYMENT', 'CHECKOUT_COMPLETED_AWAITING_PAYMENT', 'TRIALING', 'ACTIVE', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL'].includes(item.status)
     );
     if (matches.length === 1) order = matches[0];
   }
@@ -138,7 +168,8 @@ function applyAsaasEvent(orders, payload) {
   if (!order && payment && payment.customer) {
     const matches = orders.filter(item =>
       item.customerId === payment.customer &&
-      (!item.subscriptionId || item.subscriptionId === payment.subscription)
+      (!item.subscriptionId || item.subscriptionId === payment.subscription) &&
+      ['CREATING', 'PENDING_PAYMENT', 'CHECKOUT_COMPLETED_AWAITING_PAYMENT', 'TRIALING', 'ACTIVE', 'PAID_AWAITING_REGISTRATION', 'PAID_AWAITING_OWNER_APPROVAL', 'PAYMENT_REVIEW_REQUIRED'].includes(item.status)
     );
     if (matches.length === 1) order = matches[0];
   }
@@ -647,16 +678,17 @@ check();setInterval(check,5000);
       // checkout/customer events. Resolve its Asaas customer to the unique pending order by email.
       if (payload.event === 'SUBSCRIPTION_CREATED' && payload.subscription && payload.subscription.customer) {
         const customerId = String(payload.subscription.customer);
-        const alreadyLinked = currentOrders.some(item => item.customerId === customerId);
-        if (!alreadyLinked) {
-          const customer = await asaasGet('/v3/customers/' + encodeURIComponent(customerId));
-          const customerEmail = String(customer.email || '').trim().toLowerCase();
-          const candidates = currentOrders.filter(item =>
-            String(item.email || '').trim().toLowerCase() === customerEmail &&
-            !item.subscriptionId &&
-            ['CREATING', 'PENDING_PAYMENT', 'CHECKOUT_COMPLETED_AWAITING_PAYMENT'].includes(item.status)
-          );
-          if (customerEmail && candidates.length === 1) candidates[0].customerId = customerId;
+        const subscriptionId = String(payload.subscription.id || '');
+        const customer = await asaasGet('/v3/customers/' + encodeURIComponent(customerId));
+        const customerEmail = String(customer.email || '').trim().toLowerCase();
+        const linkResult = linkPendingOrderByCustomerEmail(
+          currentOrders,
+          customerId,
+          customerEmail,
+          subscriptionId
+        );
+        if (!linkResult.linked && linkResult.reason === 'ambiguous_pending_orders') {
+          logger.warn('Asaas subscription customer matched multiple pending orders:', customerId, customerEmail);
         }
       }
       const outcome = applyAsaasEvent(currentOrders, payload);
@@ -684,9 +716,13 @@ check();setInterval(check,5000);
           }
         }
       }
-      const nextEvents = [...seen, payload.id].slice(-5000);
       await save(ordersFile, currentOrders);
-      await save(eventsFile, nextEvents);
+      // Keep unmatched events replayable: a later checkout/order reconciliation may
+      // make the same Asaas event resolvable.
+      if (outcome.matched) {
+        const nextEvents = [...seen, payload.id].slice(-5000);
+        await save(eventsFile, nextEvents);
+      }
       if (!outcome.matched) logger.warn('Asaas webhook without matching order:', payload.event, payload.id);
       return res.status(200).json({ received: true, matched: outcome.matched, status: outcome.matched ? (currentOrders.find(item => item.orderId === outcome.orderId)?.status || null) : null });
     } catch (error) {
@@ -813,5 +849,6 @@ module.exports = {
   isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
+  linkPendingOrderByCustomerEmail,
   safeEqual
 };
