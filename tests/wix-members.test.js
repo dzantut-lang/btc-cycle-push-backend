@@ -6,6 +6,7 @@ const {
   getWixAdminToken,
   createOrApproveMember,
   provisionPaidMember,
+  sendAppAccessEmail,
   clearTokenCache
 } = require('../wix-members');
 
@@ -37,7 +38,7 @@ test('Wix admin token uses the Headless client_credentials flow and caches the t
   clearTokenCache();
 });
 
-test('paid subscriber is found or created, approved, and receives one password setup email', async () => {
+test('paid subscriber is found or created, approved, and receives one direct app-access email', async () => {
   clearTokenCache();
   const calls = [];
   const fetchMock = async (url, options) => {
@@ -50,21 +51,29 @@ test('paid subscriber is found or created, approved, and receives one password s
     if (url.endsWith('/members/v1/members/member-1/approve')) {
       return response(200, { member: { id: 'member-1', loginEmail: 'buyer@example.com', status: 'APPROVED' } });
     }
-    if (url.endsWith('/members/v1/auth/members/send-set-password-email')) {
-      return response(200, { accepted: true });
+    if (url.endsWith('/emails/transmissions/v1/email-transmissions/send')) {
+      assert.equal(options.headers['wix-site-id'], 'site-id');
+      const body = JSON.parse(options.body);
+      assert.equal(body.emailTransmission.toRecipients[0].emailAddress, 'buyer@example.com');
+      assert.equal(body.emailTransmission.type, 'TRANSACTIONAL');
+      assert.ok(body.emailTransmission.emailHtmlContent.includes('https://app.example.com'));
+      assert.equal(body.idempotencyKey, '123e4567-e89b-42d3-a456-426614174000');
+      return response(200, { emailTransmission: { id: 'email-1', status: 'ACCEPTED' } });
     }
     throw new Error('Unexpected Wix URL: ' + url);
   };
-  const order = { email: 'buyer@example.com', displayName: 'Buyer Example', status: 'PAID_AWAITING_REGISTRATION' };
+  const order = { orderId: '123e4567-e89b-42d3-a456-426614174000', email: 'buyer@example.com', displayName: 'Buyer Example', status: 'PAID_AWAITING_REGISTRATION' };
   const result = await provisionPaidMember(order, {
-    env: { WIX_CLIENT_ID: 'client-id', WIX_CLIENT_SECRET: 'client-secret' },
+    env: { WIX_CLIENT_ID: 'client-id', WIX_CLIENT_SECRET: 'client-secret', WIX_SITE_ID: 'site-id', BTC_CYCLE_APP_URL: 'https://app.example.com' },
     fetchImpl: fetchMock
   });
   assert.equal(result.memberId, 'member-1');
   assert.equal(result.provisioningStatus, 'ACTIVE');
-  assert.ok(result.passwordEmailSentAt);
+  assert.ok(result.appAccessEmailSentAt);
+  assert.equal(result.appAccessEmailTransmissionId, 'email-1');
   assert.equal(calls.filter(call => call.url.endsWith('/members/v1/members')).length, 1);
   assert.equal(calls.filter(call => call.url.endsWith('/members/v1/members/member-1/approve')).length, 1);
-  assert.equal(calls.filter(call => call.url.endsWith('/members/v1/auth/members/send-set-password-email')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/emails/transmissions/v1/email-transmissions/send')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/members/v1/auth/members/send-set-password-email')).length, 0);
   clearTokenCache();
 });
