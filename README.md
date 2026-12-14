@@ -65,10 +65,12 @@ The billing module is isolated from the market-data and signal-engine routes.
 - \`ASAAS_WEBHOOK_TOKEN\`: a dedicated random secret with at least 32 characters. This is not the Asaas API key.
 - \`ASAAS_ENV\`: \`sandbox\` during tests; change to \`production\` only after approval and end-to-end validation.
 - \`BTC_CYCLE_PUBLIC_URL\`: public presentation-site origin, normally \`https://www.bitcoinci.com.br\`.
+- \`WIX_SITE_ID\`: the Wix Headless site ID used for member and transactional-email APIs.
+- \`BTC_CYCLE_APP_URL\`: the published Headless app URL used in the post-signup access email.
 
 The first 30 reserved/paid places use R$ 79.90 per month; subsequent places use R$ 99.90 per month. A pending Checkout reserves a place for 60 minutes. The Checkout is recurring by card; the Asaas recurring Checkout guide documents this flow with \`CREDIT_CARD\`.
 
-A successful Checkout is recorded as \`PAID_AWAITING_OWNER_APPROVAL\`. It does not silently bypass the existing Wix owner-approval gate. Payment and subscription events are stored idempotently; overdue, refunded, chargeback, and inactive events are marked for access review.
+A confirmed subscription/payment provisions or approves the Wix member and sends a transactional email with a direct link to the app. In the app, the subscriber uses the same checkout email and selects **Criar senha / Primeiro acesso** to request the secure Wix password-setup flow. Payment and subscription events are stored idempotently; event matching prefers exact checkout, subscription, payment, and customer identifiers. Overdue, refunded, chargeback, and inactive events are marked for access review.
 
 Configure Asaas Webhooks to deliver Checkout, Subscription, and Payment events to:
 
