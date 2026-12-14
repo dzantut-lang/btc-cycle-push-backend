@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isWixAdminConfigured, provisionPaidMember } = require('./wix-members');
 
 const FIRST_TIER_LIMIT = 30;
 const FIRST_TIER_PRICE = 79.90;
@@ -200,7 +201,8 @@ function registerAsaasBillingRoutes(app, options = {}) {
   }
   function configured() {
     return Boolean(process.env.ASAAS_API_KEY && process.env.ASAAS_WEBHOOK_TOKEN &&
-      String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32 && storageHealthy());
+      String(process.env.ASAAS_WEBHOOK_TOKEN).length >= 32 &&
+      isWixAdminConfigured() && storageHealthy());
   }
   function getCheckoutIdentity(req) {
     const origin = String(req.get('origin') || '');
@@ -411,6 +413,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
         price: latest ? latest.price : null,
         tier: latest ? latest.tier : null,
         accessReviewRequired: Boolean(latest && latest.accessReviewRequired),
+        hasAccess: Boolean(latest && latest.status === 'ACTIVE' && !latest.accessReviewRequired && latest.provisioningStatus === 'ACTIVE'),
         lastPaymentStatus: latest ? latest.lastPaymentStatus || null : null
       });
     } catch (_error) {
@@ -430,11 +433,22 @@ function registerAsaasBillingRoutes(app, options = {}) {
       if (seen.includes(payload.id)) return res.status(200).json({ received: true, duplicate: true });
       const currentOrders = orders();
       const outcome = applyAsaasEvent(currentOrders, payload);
+      if (outcome.matched && ['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event)) {
+        const order = currentOrders.find(item => item.orderId === outcome.orderId);
+        if (order) {
+          const provisioned = await provisionPaidMember(order);
+          Object.assign(order, provisioned, {
+            status: 'ACTIVE',
+            accessReviewRequired: false,
+            provisioningStatus: 'ACTIVE'
+          });
+        }
+      }
       const nextEvents = [...seen, payload.id].slice(-5000);
       await save(ordersFile, currentOrders);
       await save(eventsFile, nextEvents);
       if (!outcome.matched) logger.warn('Asaas webhook without matching order:', payload.event, payload.id);
-      return res.status(200).json({ received: true, matched: outcome.matched, status: outcome.status || null });
+      return res.status(200).json({ received: true, matched: outcome.matched, status: outcome.matched ? (currentOrders.find(item => item.orderId === outcome.orderId)?.status || null) : null });
     } catch (error) {
       logger.error('Asaas webhook persistence failed:', error.message);
       return res.status(503).json({ error: 'webhook_persistence_failed' });
