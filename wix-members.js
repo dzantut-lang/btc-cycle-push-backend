@@ -101,27 +101,20 @@ async function createOrApproveMember({ email, displayName }, options = {}) {
 }
 
 async function sendSetPasswordEmail(email, options = {}) {
-  const env = options.env || process.env;
   const normalized = String(email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     throw new Error('WIX_PASSWORD_EMAIL_INVALID');
   }
-  const appUrl = String(env.BTC_CYCLE_APP_URL || '').trim().replace(/\/+$/, '');
-  if (!appUrl || !appUrl.startsWith('https://')) throw new Error('BTC_CYCLE_APP_URL_MISSING');
-  if (!env.WIX_CLIENT_ID) throw new Error('WIX_CLIENT_ID_MISSING');
 
-  // Headless sites must use the Headless Recovery API, which generates a
-  // Wix-managed reset page and binds its post-reset redirect to this OAuth app.
-  // The Members send-set-password endpoint does not provide that Headless
-  // redirect context and can send members into a blank/incorrect destination.
-  return await wixRequest('/_api/iam/recovery/v1/send-email', 'POST', {
+  // New members created by the subscription flow may not have set a password yet.
+  // Use Wix Members Authentication's dedicated first-time set-password email.
+  // The Headless Recovery API is for recovering an existing password, not initial provisioning.
+  const result = await wixRequest('/identity/members/v1/auth/members/send-set-password-email', 'POST', {
     email: normalized,
-    language: 'pt',
-    redirect: {
-      url: appUrl + '/',
-      clientId: env.WIX_CLIENT_ID
-    }
+    hideIgnoreMessage: false
   }, options);
+  if (result.accepted !== true) throw new Error('WIX_PASSWORD_EMAIL_NOT_ACCEPTED');
+  return result;
 }
 
 async function sendAppAccessEmail(email, displayName, orderId, options = {}) {
