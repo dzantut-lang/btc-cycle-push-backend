@@ -103,10 +103,10 @@ async function createOrApproveMember({ email, displayName }, options = {}) {
 async function sendSetPasswordEmail(email, options = {}) {
   const env = options.env || process.env;
   const normalized = String(email || '').trim().toLowerCase();
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(normalized)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     throw new Error('WIX_PASSWORD_EMAIL_INVALID');
   }
-  const appUrl = String(env.BTC_CYCLE_APP_URL || '').trim().replace(/\\/+$/, '');
+  const appUrl = String(env.BTC_CYCLE_APP_URL || '').trim().replace(/\/+$/, '');
   if (!appUrl || !appUrl.startsWith('https://')) throw new Error('BTC_CYCLE_APP_URL_MISSING');
   if (!env.WIX_CLIENT_ID) throw new Error('WIX_CLIENT_ID_MISSING');
 
