@@ -829,7 +829,7 @@ check();setInterval(check,5000);
 
   app.post('/api/admin/billing/reconcile', requireAdmin, async (req, res) => {
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'valid_email_required' });
     }
     try {
