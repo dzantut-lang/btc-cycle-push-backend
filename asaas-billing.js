@@ -890,7 +890,7 @@ check();setInterval(check,5000);
         }).format(new Date());
         const nextDueDate = String(subscription.nextDueDate || '');
         const validTrial = String(subscription.status || '').toUpperCase() === 'ACTIVE' &&
-          /^\\d{4}-\\d{2}-\\d{2}$/.test(nextDueDate) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(nextDueDate) &&
           nextDueDate > todaySaoPaulo &&
           payments.every(payment => ['PENDING', 'AWAITING_RISK_ANALYSIS'].includes(String(payment.status || '').toUpperCase()));
         if (settledPayments.length || validTrial) {
