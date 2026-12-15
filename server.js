@@ -667,6 +667,7 @@ async function startServer() {
             subscriptionStatus: result.subscriptionStatus || null,
             paymentStatus: result.paymentStatus || null,
             stage: result.stage || null,
+            subscriptionDiagnostics: result.subscriptionDiagnostics || null,
             message: result.message || null,
             error: result.error || null
           }));
