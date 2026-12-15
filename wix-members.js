@@ -148,10 +148,19 @@ async function provisionPaidMember(order, options = {}) {
   }, options);
   const updated = { ...order, memberId: member.id, provisioningStatus: 'ACTIVE', provisionedAt: new Date().toISOString() };
   if (!order.appAccessEmailSentAt) {
-    const transmission = await sendAppAccessEmail(order.email, order.displayName, order.orderId, options);
-    updated.appAccessEmailSentAt = new Date().toISOString();
-    updated.appAccessEmailTransmissionId = transmission.id;
-    updated.appAccessEmailStatus = transmission.status;
+    try {
+      const transmission = await sendAppAccessEmail(order.email, order.displayName, order.orderId, options);
+      updated.appAccessEmailSentAt = new Date().toISOString();
+      updated.appAccessEmailTransmissionId = transmission.id;
+      updated.appAccessEmailStatus = transmission.status;
+      delete updated.appAccessEmailError;
+    } catch (error) {
+      // Member provisioning and trial activation must not be rolled back just
+      // because the separate welcome email failed. The subscriber can still
+      // request the secure Wix password-setup email from the app.
+      updated.appAccessEmailStatus = 'FAILED';
+      updated.appAccessEmailError = String(error && error.message || 'APP_ACCESS_EMAIL_FAILED').slice(0, 160);
+    }
   }
   return updated;
 }

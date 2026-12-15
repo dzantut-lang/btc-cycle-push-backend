@@ -829,14 +829,26 @@ check();setInterval(check,5000);
       const subscriptions = Array.isArray(subscriptionResult.data) ? subscriptionResult.data : [];
       const currentOrders = orders();
       const matchingOrders = currentOrders.filter(item => String(item.email || '').trim().toLowerCase() === email);
-      if (matchingOrders.length !== 1) {
+      const requestedOrderId = String(req.body && req.body.orderId || '').trim();
+      const requestedSubscriptionId = String(req.body && req.body.subscriptionId || '').trim();
+      let orderCandidates = matchingOrders;
+      if (requestedOrderId) {
+        orderCandidates = orderCandidates.filter(item => item.orderId === requestedOrderId);
+      }
+      if (requestedSubscriptionId) {
+        orderCandidates = orderCandidates.filter(item => !item.subscriptionId || item.subscriptionId === requestedSubscriptionId);
+      }
+      if (orderCandidates.length !== 1) {
         return res.status(409).json({
           ok: false, stage: 'order_match', customerId: customer.id,
           subscriptionsFound: subscriptions.length, matchingOrders: matchingOrders.length,
-          message: 'Não existe exatamente um pedido correspondente a este e-mail. Nenhuma conta foi ativada.'
+          eligibleOrderMatches: orderCandidates.length,
+          message: orderCandidates.length
+            ? 'Mais de um pedido corresponde aos dados informados. Informe o identificador exato do pedido e da assinatura. Nenhuma conta foi ativada.'
+            : 'Não foi possível identificar um único pedido correspondente. Informe o identificador exato do pedido e da assinatura. Nenhuma conta foi ativada.'
         });
       }
-      const order = matchingOrders[0];
+      const order = orderCandidates[0];
       const candidates = [];
       for (const subscription of subscriptions) {
         const paymentResult = await asaasGet('/v3/payments?subscription=' + encodeURIComponent(subscription.id));
@@ -857,16 +869,19 @@ check();setInterval(check,5000);
           candidates.push({ subscription, settledPayments, validTrial });
         }
       }
-      if (candidates.length !== 1) {
-        return res.status(candidates.length ? 409 : 404).json({
+      const eligibleCandidates = requestedSubscriptionId
+        ? candidates.filter(item => item.subscription.id === requestedSubscriptionId)
+        : candidates;
+      if (eligibleCandidates.length !== 1) {
+        return res.status(eligibleCandidates.length ? 409 : 404).json({
           ok: false, stage: 'subscription_match', customerId: customer.id,
-          eligibleSubscriptions: candidates.length, subscriptionsFound: subscriptions.length,
-          message: candidates.length
+          eligibleSubscriptions: eligibleCandidates.length, subscriptionsFound: subscriptions.length,
+          message: eligibleCandidates.length
             ? 'Mais de uma assinatura elegível foi localizada. Nenhuma conta foi ativada.'
-            : 'Nenhuma assinatura ativa com próxima cobrança futura ou pagamento confirmado foi encontrada. Nenhuma conta foi ativada.'
+            : 'A assinatura informada não corresponde a uma assinatura ativa e elegível deste cliente. Nenhuma conta foi ativada.'
         });
       }
-      const selected = candidates[0];
+      const selected = eligibleCandidates[0];
       if (order.subscriptionId && order.subscriptionId !== selected.subscription.id) {
         return res.status(409).json({
           ok: false, stage: 'subscription_conflict', orderId: order.orderId,
@@ -885,6 +900,19 @@ check();setInterval(check,5000);
         order.lastPaymentAt = settled.confirmedDate || settled.clientPaymentDate || settled.paymentDate || new Date().toISOString();
         order.paidAt = order.paidAt || order.lastPaymentAt;
       }
+      let trialStartedAt = null;
+      let trialEndsAt = null;
+      if (!settled) {
+        trialStartedAt = order.trialStartedAt || order.createdAt || new Date().toISOString();
+        const dueDate = String(selected.subscription.nextDueDate);
+        trialEndsAt = order.trialEndsAt || new Date(dueDate + 'T12:00:00-03:00').toISOString();
+        if (!Number.isFinite(Date.parse(trialEndsAt)) || Date.now() >= Date.parse(trialEndsAt)) {
+          return res.status(409).json({
+            ok: false, stage: 'trial_expired', orderId: order.orderId,
+            message: 'A próxima cobrança não está mais no futuro. Nenhum acesso de teste foi liberado.'
+          });
+        }
+      }
       const provisioned = await provisionPaidMember(order);
       if (settled) {
         Object.assign(order, provisioned, {
@@ -892,15 +920,6 @@ check();setInterval(check,5000);
           provisioningStatus: 'ACTIVE', reconciledAt: new Date().toISOString()
         });
       } else {
-        const trialStartedAt = order.trialStartedAt || order.createdAt || new Date().toISOString();
-        const dueDate = String(selected.subscription.nextDueDate);
-        const trialEndsAt = order.trialEndsAt || new Date(dueDate + 'T12:00:00-03:00').toISOString();
-        if (Date.now() >= Date.parse(trialEndsAt)) {
-          return res.status(409).json({
-            ok: false, stage: 'trial_expired', orderId: order.orderId,
-            message: 'A próxima cobrança não está mais no futuro. Nenhum acesso de teste foi liberado.'
-          });
-        }
         Object.assign(order, provisioned, {
           status: 'TRIALING', trialStartedAt, trialEndsAt,
           accessReviewRequired: false, provisioningStatus: 'ACTIVE',
