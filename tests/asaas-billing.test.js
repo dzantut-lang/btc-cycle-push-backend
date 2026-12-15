@@ -256,6 +256,28 @@ test('new pending order links by email when the Asaas customer already belongs t
   assert.equal(orders[1].subscriptionId, 'sub-new');
 });
 
+test('subscription-created event matches the exact Asaas checkout session before ambiguous customer email', () => {
+  const orders = [
+    { orderId: 'old-order', email: 'dzantut@gmail.com', checkoutId: 'old-checkout', customerId: 'cus-1', status: 'PENDING_PAYMENT' },
+    { orderId: 'current-order', email: 'dzantut@gmail.com', checkoutId: '0ab48424-53b2-470e-aeef-f6bf1a439f20', customerId: null, status: 'PENDING_PAYMENT' }
+  ];
+  const result = applyAsaasEvent(orders, {
+    id: 'evt-checkout-session',
+    event: 'SUBSCRIPTION_CREATED',
+    subscription: {
+      id: 'sub-current',
+      customer: 'cus-1',
+      checkoutSession: '0ab48424-53b2-470e-aeef-f6bf1a439f20',
+      status: 'ACTIVE'
+    }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.orderId, 'current-order');
+  assert.equal(orders[1].subscriptionId, 'sub-current');
+  assert.equal(orders[1].customerId, 'cus-1');
+  assert.equal(orders[0].subscriptionId, undefined);
+});
+
 test('customer email linking refuses ambiguous pending orders', () => {
   const orders = [
     { orderId: 'pending-a', email: 'buyer@example.com', status: 'PENDING_PAYMENT' },
