@@ -79,38 +79,31 @@ test('paid subscriber is found or created, approved, and receives one direct app
 });
 
 
-test('first-access email uses the Wix Headless Recovery API with the app redirect and OAuth client', async () => {
+test('first-access email uses Wix Members Authentication set-password endpoint for new members', async () => {
   clearTokenCache();
   const calls = [];
   const fetchMock = async (url, options) => {
     calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
     if (url.endsWith('/oauth2/token')) return response(200, { access_token: 'wix-token', expires_in: 14400 });
-    if (url.endsWith('/_api/iam/recovery/v1/send-email')) {
+    if (url.endsWith('/identity/members/v1/auth/members/send-set-password-email')) {
       assert.deepEqual(calls.at(-1).body, {
         email: 'buyer@example.com',
-        language: 'pt',
-        redirect: {
-          url: 'https://app.example.com/',
-          clientId: 'headless-client-id'
-        }
+        hideIgnoreMessage: false
       });
-      return response(200, {});
+      return response(200, { accepted: true });
     }
     throw new Error('Unexpected Wix URL: ' + url);
   };
   const { sendSetPasswordEmail } = require('../wix-members');
   const result = await sendSetPasswordEmail(' Buyer@Example.com ', {
-    env: {
-      WIX_CLIENT_ID: 'headless-client-id',
-      WIX_CLIENT_SECRET: 'client-secret',
-      BTC_CYCLE_APP_URL: 'https://app.example.com/'
-    },
+    env: { WIX_CLIENT_ID: 'headless-client-id', WIX_CLIENT_SECRET: 'client-secret', WIX_SITE_ID: 'site-id' },
     fetchImpl: fetchMock
   });
-  assert.deepEqual(result, {});
-  assert.ok(calls.some(call => call.url.endsWith('/_api/iam/recovery/v1/send-email')));
+  assert.equal(result.accepted, true);
+  assert.ok(calls.some(call => call.url.endsWith('/identity/members/v1/auth/members/send-set-password-email')));
   clearTokenCache();
 });
+
 
 test('welcome-email failure does not block member provisioning or trial access', async () => {
   clearTokenCache();
