@@ -141,6 +141,12 @@ function applyAsaasEvent(orders, payload) {
   if (checkout && checkout.id) {
     order = orders.find(item => item.checkoutId === checkout.id) || null;
   }
+  if (!order && subscription && subscription.checkoutSession) {
+    // Asaas subscription webhooks expose the Checkout session ID. This is the
+    // exact checkout ID returned when our backend created the checkout, so it
+    // safely disambiguates multiple historical orders sharing the same email.
+    order = orders.find(item => item.checkoutId === subscription.checkoutSession) || null;
+  }
   if (!order && subscription && subscription.id) {
     order = orders.find(item => item.subscriptionId === subscription.id) || null;
   }
@@ -681,14 +687,20 @@ check();setInterval(check,5000);
         const subscriptionId = String(payload.subscription.id || '');
         const customer = await asaasGet('/v3/customers/' + encodeURIComponent(customerId));
         const customerEmail = String(customer.email || '').trim().toLowerCase();
-        const linkResult = linkPendingOrderByCustomerEmail(
-          currentOrders,
-          customerId,
-          customerEmail,
-          subscriptionId
+        const hasExactCheckoutMatch = Boolean(
+          payload.subscription.checkoutSession &&
+          currentOrders.some(item => item.checkoutId === payload.subscription.checkoutSession)
         );
-        if (!linkResult.linked && linkResult.reason === 'ambiguous_pending_orders') {
-          logger.warn('Asaas subscription customer matched multiple pending orders:', customerId, customerEmail);
+        if (!hasExactCheckoutMatch) {
+          const linkResult = linkPendingOrderByCustomerEmail(
+            currentOrders,
+            customerId,
+            customerEmail,
+            subscriptionId
+          );
+          if (!linkResult.linked && linkResult.reason === 'ambiguous_pending_orders') {
+            logger.warn('Asaas subscription customer matched multiple pending orders:', customerId, customerEmail);
+          }
         }
       }
       const outcome = applyAsaasEvent(currentOrders, payload);
