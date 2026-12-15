@@ -644,6 +644,37 @@ async function startServer() {
   app.listen(Number(process.env.PORT || 8080), () => {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
     safeMonitor();
+    if (process.env.BILLING_RECONCILE_ON_START === 'true') {
+      setTimeout(async () => {
+        try {
+          const response = await fetch(`http://127.0.0.1:${Number(process.env.PORT || 8080)}/api/admin/billing/reconcile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + adminSecret },
+            body: JSON.stringify({
+              email: 'thaispavanello@hotmail.com',
+              orderId: '2c6c778d-8fa5-40e2-a793-706bea9eb717',
+              subscriptionId: 'sub_p03gn9h32lmabg3w'
+            }),
+            signal: AbortSignal.timeout(30000)
+          });
+          const result = await response.json().catch(() => ({}));
+          console.log('BILLING_RECONCILE_RESULT:', JSON.stringify({
+            httpStatus: response.status,
+            ok: result.ok === true,
+            reconciled: result.reconciled === true,
+            orderId: result.orderId || null,
+            accessMode: result.accessMode || null,
+            subscriptionStatus: result.subscriptionStatus || null,
+            paymentStatus: result.paymentStatus || null,
+            stage: result.stage || null,
+            message: result.message || null,
+            error: result.error || null
+          }));
+        } catch (error) {
+          console.error('BILLING_RECONCILE_FAILED:', String(error && error.message || error));
+        }
+      }, 3000);
+    }
     setInterval(safeMonitor, intervalMs);
   });
 }
