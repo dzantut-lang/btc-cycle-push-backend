@@ -868,9 +868,19 @@ check();setInterval(check,5000);
       }
       const order = orderCandidates[0];
       const candidates = [];
+      const subscriptionDiagnostics = [];
       for (const subscription of subscriptions) {
         const paymentResult = await asaasGet('/v3/payments?subscription=' + encodeURIComponent(subscription.id));
         const payments = Array.isArray(paymentResult.data) ? paymentResult.data : [];
+        subscriptionDiagnostics.push({
+          id: subscription.id || null,
+          status: subscription.status || null,
+          nextDueDate: subscription.nextDueDate || null,
+          payments: payments.map(payment => ({
+            status: payment.status || null,
+            value: Number.isFinite(Number(payment.value)) ? Number(payment.value) : null
+          }))
+        });
         const settledPayments = payments.filter(payment =>
           ['CONFIRMED', 'RECEIVED'].includes(String(payment.status || '').toUpperCase()) &&
           money(payment.value) === money(order.price)
@@ -896,7 +906,8 @@ check();setInterval(check,5000);
           eligibleSubscriptions: eligibleCandidates.length, subscriptionsFound: subscriptions.length,
           message: eligibleCandidates.length
             ? 'Mais de uma assinatura elegível foi localizada. Nenhuma conta foi ativada.'
-            : 'A assinatura informada não corresponde a uma assinatura ativa e elegível deste cliente. Nenhuma conta foi ativada.'
+            : 'A assinatura informada não corresponde a uma assinatura ativa e elegível deste cliente. Nenhuma conta foi ativada.',
+          subscriptionDiagnostics
         });
       }
       const selected = eligibleCandidates[0];
