@@ -101,7 +101,7 @@ async function createOrApproveMember({ email, displayName }, options = {}) {
 }
 
 async function sendSetPasswordEmail(email, options = {}) {
-  const result = await wixRequest('/members/v1/auth/members/send-set-password-email', 'POST', {
+  const result = await wixRequest('/wix-sm/api/v1/auth/v1/auth/members/send-set-password-email', 'POST', {
     email: String(email || '').trim().toLowerCase(),
     hideIgnoreMessage: false
   }, options);
