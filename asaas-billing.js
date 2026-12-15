@@ -569,7 +569,7 @@ function registerAsaasBillingRoutes(app, options = {}) {
   const firstAccessAttempts = new Map();
   app.post('/api/billing/first-access', async (req, res) => {
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'valid_email_required' });
     }
     const key = req.ip || req.socket.remoteAddress || 'unknown';
