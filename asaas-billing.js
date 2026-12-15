@@ -656,6 +656,7 @@ a{color:#f2d48c}.primary{display:inline-flex;align-items:center;justify-content:
 </style><main><div class="mark">₿</div><h1 id="title">Recebemos seu retorno</h1><p id="message">Consultando a confirmação do Asaas e a ativação da sua conta...</p><p><small>BTC Cycle Intelligence</small></p><p><a id="appButton" class="primary" href="https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/" hidden>Acessar meu aplicativo</a></p><p id="accessHint" hidden><small>Entre com o mesmo e-mail utilizado na assinatura. Se ainda não criou sua conta, escolha “Criar conta”, defina sua senha e confirme o código de 6 dígitos enviado ao seu e-mail. Cadastros antigos podem usar a opção de primeiro acesso.</small></p><p><a href="https://www.bitcoinci.com.br/">Voltar ao site</a></p></main>
 <script>
 const orderId=${JSON.stringify(orderId)};
+let redirectedToFirstAccess = false;
 async function check(){
  try{
   const response=await fetch('/api/billing/public-status?orderId='+encodeURIComponent(orderId),{cache:'no-store'});
@@ -665,13 +666,21 @@ async function check(){
   if(data.hasAccess){
    if(data.status==='TRIALING'){
     title.textContent='Seu teste gratuito começou!';
-    message.textContent=data.message;
+    message.textContent='Agora vamos levar você para criar sua conta e definir sua senha.';
    }else{
     title.textContent='Assinatura ativada!';
-    message.textContent='Pagamento confirmado e acesso liberado. Seu aplicativo já está pronto.';
+    message.textContent='Pagamento confirmado. Agora vamos levar você para criar sua conta.';
    }
-   document.getElementById('appButton').hidden=false;
-   document.getElementById('accessHint').hidden=false;
+   const firstAccessUrl='https://headless-tlsmzediahg-8jsw69yvfg-140a.wix-site-host.com/?firstAccess=1';
+   const appButton=document.getElementById('appButton');
+   appButton.href=firstAccessUrl;
+   appButton.textContent='Criar minha conta';
+   appButton.hidden=false;
+   document.getElementById('accessHint').hidden=true;
+   if(!redirectedToFirstAccess){
+    redirectedToFirstAccess=true;
+    window.setTimeout(()=>window.location.replace(firstAccessUrl),900);
+   }
    return;
   }
   title.textContent=data.paid?'Pagamento confirmado':'Pedido em processamento';
