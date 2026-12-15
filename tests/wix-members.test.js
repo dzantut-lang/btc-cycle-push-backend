@@ -77,3 +77,38 @@ test('paid subscriber is found or created, approved, and receives one direct app
   assert.equal(calls.filter(call => call.url.endsWith('/members/v1/auth/members/send-set-password-email')).length, 0);
   clearTokenCache();
 });
+
+test('welcome-email failure does not block member provisioning or trial access', async () => {
+  clearTokenCache();
+  const fetchMock = async (url, options) => {
+    if (url.endsWith('/oauth2/token')) return response(200, { access_token: 'wix-token', expires_in: 14400 });
+    if (url.endsWith('/members/v1/members/query')) return response(200, {
+      members: [{ id: 'member-existing', loginEmail: 'buyer@example.com', status: 'APPROVED' }]
+    });
+    if (url.endsWith('/emails/transmissions/v1/email-transmissions/send')) {
+      return response(500, { message: 'email service unavailable' });
+    }
+    throw new Error('Unexpected Wix URL: ' + url);
+  };
+  const order = {
+    orderId: '123e4567-e89b-42d3-a456-426614174000',
+    email: 'buyer@example.com',
+    displayName: 'Buyer Example',
+    status: 'PENDING_PAYMENT'
+  };
+  const result = await provisionPaidMember(order, {
+    env: {
+      WIX_CLIENT_ID: 'client-id',
+      WIX_CLIENT_SECRET: 'client-secret',
+      WIX_SITE_ID: 'site-id',
+      BTC_CYCLE_APP_URL: 'https://app.example.com'
+    },
+    fetchImpl: fetchMock
+  });
+  assert.equal(result.memberId, 'member-existing');
+  assert.equal(result.provisioningStatus, 'ACTIVE');
+  assert.equal(result.appAccessEmailStatus, 'FAILED');
+  assert.equal(result.appAccessEmailSentAt, undefined);
+  assert.equal(result.appAccessEmailError, 'WIX_API_HTTP_500');
+  clearTokenCache();
+});
