@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   priceForPosition,
   selectEntitledOrder,
+  canRequestPasswordSetup,
   isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
@@ -297,4 +298,37 @@ test('customer email linking never overwrites a different existing customer ID',
   assert.equal(linked.linked, false);
   assert.equal(linked.reason, 'no_pending_order');
   assert.equal(orders[0].customerId, 'cus-other');
+});
+
+
+test('first-access password email is available only to provisioned active trials and paid subscriptions', () => {
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  assert.equal(canRequestPasswordSetup({
+    status: 'TRIALING',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: false,
+    trialEndsAt: '2026-12-20T12:00:00.000Z'
+  }, now), true);
+  assert.equal(canRequestPasswordSetup({
+    status: 'ACTIVE',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: false
+  }, now), true);
+  assert.equal(canRequestPasswordSetup({
+    status: 'TRIALING',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: false,
+    trialEndsAt: '2026-12-14T12:00:00.000Z'
+  }, now), false);
+  assert.equal(canRequestPasswordSetup({
+    status: 'PAYMENT_REVIEW_REQUIRED',
+    provisioningStatus: 'ACTIVE',
+    accessReviewRequired: true
+  }, now), false);
+  assert.equal(canRequestPasswordSetup({
+    status: 'TRIALING',
+    provisioningStatus: 'PENDING',
+    accessReviewRequired: false,
+    trialEndsAt: '2026-12-20T12:00:00.000Z'
+  }, now), false);
 });

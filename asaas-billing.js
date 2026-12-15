@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { isWixAdminConfigured, provisionPaidMember } = require('./wix-members');
+const { isWixAdminConfigured, provisionPaidMember, sendSetPasswordEmail } = require('./wix-members');
 
 const FIRST_TIER_LIMIT = 30;
 const FIRST_TIER_PRICE = 79.90;
@@ -44,6 +44,13 @@ function selectEntitledOrder(memberOrders, now = Date.now()) {
       (item.status === 'TRIALING' && now < Date.parse(item.trialEndsAt || ''))
     )
   ) || memberOrders[0] || null;
+}
+
+
+function canRequestPasswordSetup(order, now = Date.now()) {
+  if (!order || order.provisioningStatus !== 'ACTIVE' || order.accessReviewRequired) return false;
+  if (order.status === 'ACTIVE') return true;
+  return order.status === 'TRIALING' && now < Date.parse(order.trialEndsAt || '');
 }
 
 function nextDueDate(now = new Date()) {
@@ -559,6 +566,47 @@ function registerAsaasBillingRoutes(app, options = {}) {
     }
   });
 
+  const firstAccessAttempts = new Map();
+  app.post('/api/billing/first-access', async (req, res) => {
+    const email = String(req.body && req.body.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'valid_email_required' });
+    }
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const previous = firstAccessAttempts.get(key) || { start: now, count: 0 };
+    if (now - previous.start > 15 * 60 * 1000) {
+      previous.start = now;
+      previous.count = 0;
+    }
+    previous.count++;
+    firstAccessAttempts.set(key, previous);
+    if (previous.count > 3) {
+      return res.status(429).json({ error: 'first_access_rate_limited' });
+    }
+    const eligible = orders().some(item =>
+      String(item.email || '').trim().toLowerCase() === email &&
+      canRequestPasswordSetup(item, now)
+    );
+    if (!eligible) {
+      // Same response for unknown and ineligible emails to avoid account enumeration.
+      return res.status(200).json({
+        ok: true,
+        message: 'Se a assinatura estiver ativa, enviaremos as instruções de primeiro acesso.'
+      });
+    }
+    try {
+      await sendSetPasswordEmail(email);
+      return res.status(200).json({
+        ok: true,
+        message: 'Se a assinatura estiver ativa, enviaremos as instruções de primeiro acesso.'
+      });
+    } catch (error) {
+      logger.error('Wix first-access password email failed:', error.message);
+      return res.status(502).json({ error: 'first_access_email_unavailable' });
+    }
+  });
+
   app.get('/api/billing/public-status', (req, res) => {
     const orderId = String(req.query.orderId || '');
     if (!/^[0-9a-f-]{36}$/i.test(orderId)) return res.status(400).json({ error: 'invalid_order_id' });
@@ -893,6 +941,7 @@ module.exports = {
   registerAsaasBillingRoutes,
   priceForPosition,
   selectEntitledOrder,
+  canRequestPasswordSetup,
   isLegacyAccessMember,
   buildCheckoutPayload,
   applyAsaasEvent,
