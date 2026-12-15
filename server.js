@@ -604,78 +604,12 @@ async function startServer() {
   pushReady = Boolean(vapidCredentialsValid && persistentStorageConfigured);
   if (pushReady) webpush.setVapidDetails(subject, publicKey, privateKey);
   console.log('Durable storage restore:', JSON.stringify(restore));
-  // Temporary, privacy-minimized billing diagnostic for the explicitly requested account.
-  try {
-    const billingOrders = readJson(path.join(DATA_DIR, 'billing-orders.json'), []);
-    const billingEvents = readJson(path.join(DATA_DIR, 'billing-events.json'), []);
-    const targetEmail = 'thaispavanello@hotmail.com';
-    const matchedOrders = billingOrders.filter(item => String(item.email || '').trim().toLowerCase() === targetEmail);
-    const matchedIds = new Set(matchedOrders.map(item => item.orderId).filter(Boolean));
-    const safeOrders = matchedOrders.map(item => ({
-      orderId: item.orderId || null,
-      email: item.email || null,
-      status: item.status || null,
-      price: item.price ?? null,
-      createdAt: item.createdAt || null,
-      expiresAt: item.expiresAt || null,
-      customerId: item.customerId || null,
-      subscriptionId: item.subscriptionId || null,
-      paymentId: item.paymentId || null,
-      memberId: item.memberId || null,
-      provisioningStatus: item.provisioningStatus || null,
-      trialEndsAt: item.trialEndsAt || null,
-      paidAt: item.paidAt || null,
-      accessReviewRequired: item.accessReviewRequired === true
-    }));
-    const safeEvents = billingEvents.filter(item => matchedIds.has(item.orderId)).map(item => ({
-      orderId: item.orderId || null,
-      event: item.event || item.eventType || null,
-      createdAt: item.createdAt || null,
-      processedAt: item.processedAt || null,
-      status: item.status || null
-    }));
-    console.log('BILLING_DIAGNOSTIC_THais:', JSON.stringify({ orderCount: safeOrders.length, orders: safeOrders, events: safeEvents }));
-  } catch (diagnosticError) {
-    console.error('BILLING_DIAGNOSTIC_FAILED:', String(diagnosticError && diagnosticError.message || diagnosticError));
-  }
   signalObserver = new SignalObserver({ dataDir: DATA_DIR, persistent: persistentStorageConfigured });
   pulseTransitionTracker = new PulseTransitionTracker({ dataDir: DATA_DIR, sendPush, allowedOrigins: pulseAllowedOrigins });
   registerAsaasBillingRoutes(app, { dataDir: DATA_DIR, persistFile, requireAdmin, storageStatus: persistentStorageStatus, logger: console });
   app.listen(Number(process.env.PORT || 8080), () => {
     console.log(`BTC Cycle Desk Push listening on ${process.env.PORT || 8080}`);
     safeMonitor();
-    if (process.env.BILLING_RECONCILE_ON_START === 'true') {
-      setTimeout(async () => {
-        try {
-          const response = await fetch(`http://127.0.0.1:${Number(process.env.PORT || 8080)}/api/admin/billing/reconcile`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + adminSecret },
-            body: JSON.stringify({
-              email: 'thaispavanello@hotmail.com',
-              orderId: '2c6c778d-8fa5-40e2-a793-706bea9eb717',
-              subscriptionId: 'sub_p03gn9h32lmabg3w'
-            }),
-            signal: AbortSignal.timeout(30000)
-          });
-          const result = await response.json().catch(() => ({}));
-          console.log('BILLING_RECONCILE_RESULT:', JSON.stringify({
-            httpStatus: response.status,
-            ok: result.ok === true,
-            reconciled: result.reconciled === true,
-            orderId: result.orderId || null,
-            accessMode: result.accessMode || null,
-            subscriptionStatus: result.subscriptionStatus || null,
-            paymentStatus: result.paymentStatus || null,
-            stage: result.stage || null,
-            subscriptionDiagnostics: result.subscriptionDiagnostics || null,
-            message: result.message || null,
-            error: result.error || null
-          }));
-        } catch (error) {
-          console.error('BILLING_RECONCILE_FAILED:', String(error && error.message || error));
-        }
-      }, 3000);
-    }
     setInterval(safeMonitor, intervalMs);
   });
 }
