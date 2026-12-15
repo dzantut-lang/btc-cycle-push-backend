@@ -765,16 +765,25 @@ check();setInterval(check,5000);
         const existingOrder = outcome.matched
           ? currentOrders.find(item => item.orderId === outcome.orderId)
           : null;
+        // A duplicate event is only safely ignorable when the entitlement itself
+        // is complete. Provisioning alone is insufficient: older/partial webhook
+        // runs can leave the order PENDING_PAYMENT with provisioning ACTIVE.
         const alreadyProvisioned =
           payload.event === 'SUBSCRIPTION_CREATED' &&
           existingOrder &&
           existingOrder.subscriptionId === payload.subscription?.id &&
-          existingOrder.provisioningStatus === 'ACTIVE';
+          existingOrder.provisioningStatus === 'ACTIVE' &&
+          ['TRIALING', 'ACTIVE'].includes(existingOrder.status) &&
+          existingOrder.accessReviewRequired !== true &&
+          (existingOrder.status !== 'TRIALING' ||
+            Date.now() < Date.parse(existingOrder.trialEndsAt || ''));
         const alreadyPaid =
           ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(payload.event) &&
           existingOrder &&
           existingOrder.lastPaymentId === payload.payment?.id &&
-          existingOrder.provisioningStatus === 'ACTIVE';
+          existingOrder.provisioningStatus === 'ACTIVE' &&
+          existingOrder.status === 'ACTIVE' &&
+          existingOrder.accessReviewRequired !== true;
         if (alreadyProvisioned || alreadyPaid || !outcome.matched) {
           return res.status(200).json({ received: true, duplicate: true });
         }
